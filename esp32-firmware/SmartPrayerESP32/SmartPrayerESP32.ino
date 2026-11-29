@@ -601,7 +601,7 @@ function adminHeaders(){return {'X-Device-Admin':getAdminKey()};}
 const $=id=>document.getElementById(id);
 // Android app may open this console with ?student=<internal fingerprint number>.
 const requestedStudent=new URLSearchParams(location.search).get('student');
-if(requestedStudent && /^([1-9]|[1-9][0-9]{1,2}|[1-6][0-9]{3}|7[0-4][0-9]|750)$/.test(requestedStudent))
+if(requestedStudent && /^(?:[1-9]|[1-9][0-9]|[1-6][0-9]{2}|7[0-4][0-9]|750)$/.test(requestedStudent))
  $('student').value=requestedStudent;
 function fmtTime(ms){let s=Math.floor(ms/1000);const h=Math.floor(s/3600);s%=3600;return h.toString().padStart(2,'0')+':'+Math.floor(s/60).toString().padStart(2,'0')+':'+(s%60).toString().padStart(2,'0')}
 async function refresh(){
