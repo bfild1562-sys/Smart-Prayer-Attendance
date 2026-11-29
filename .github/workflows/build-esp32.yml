@@ -1,0 +1,39 @@
+name: Build Smart Prayer ESP32 Firmware
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'esp32-firmware/**'
+      - '.github/workflows/build-esp32.yml'
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 platform
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.0.7
+
+      - name: Install firmware libraries
+        run: |
+          arduino-cli lib update-index
+          arduino-cli lib install "Adafruit GFX Library"
+          arduino-cli lib install "Adafruit ILI9341"
+          arduino-cli lib install "Adafruit Fingerprint Sensor Library"
+          arduino-cli lib install "RTClib"
+          arduino-cli lib install "ArduinoJson"
+
+      - name: Compile ESP32 firmware
+        run: |
+          arduino-cli compile --fqbn esp32:esp32:esp32 \
+            esp32-firmware/SmartPrayerESP32
