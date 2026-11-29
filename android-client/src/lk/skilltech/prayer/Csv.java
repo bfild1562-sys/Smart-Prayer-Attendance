@@ -1,11 +1,35 @@
 package lk.skilltech.prayer;
 
 import java.util.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import org.json.*;
 
 final class Csv {
+    // Decode common Android/Excel CSV encodings without silently replacing Arabic characters.
+    static String decode(byte[] bytes) throws CharacterCodingException {
+        if(bytes.length>=3 && (bytes[0]&255)==0xEF && (bytes[1]&255)==0xBB && (bytes[2]&255)==0xBF)
+            return new String(bytes,3,bytes.length-3,StandardCharsets.UTF_8);
+        if(bytes.length>=2 && (bytes[0]&255)==0xFF && (bytes[1]&255)==0xFE)
+            return new String(bytes,2,bytes.length-2,StandardCharsets.UTF_16LE);
+        if(bytes.length>=2 && (bytes[0]&255)==0xFE && (bytes[1]&255)==0xFF)
+            return new String(bytes,2,bytes.length-2,StandardCharsets.UTF_16BE);
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes)).toString();
+        } catch(CharacterCodingException invalidUtf8) {
+            // Legacy Windows Arabic CSV commonly uses code page 1256.
+            return new String(bytes, Charset.forName("windows-1256"));
+        }
+    }
+
     static final List<String> HEADER=Arrays.asList("admission","name","group_name","enrolled","active");
 
     static String encode(JSONArray rows)throws JSONException{
@@ -79,6 +103,8 @@ final class Csv {
             for(String key:Arrays.asList("admission","name","group_name")){
                 String value=values.get(columns.get(key)).trim();
                 if(value.isEmpty())throw new IllegalArgumentException("Missing "+key+" in CSV.");
+                if(key.equals("group_name") && value.indexOf('?')>=0)
+                    throw new IllegalArgumentException("The Class column contains '?'. The source CSV may already have lost its Arabic characters. Export the original sheet as CSV UTF-8 and try again.");
                 obj.put(key,value);
             }
             String enrolled=columns.containsKey("enrolled")?values.get(columns.get("enrolled")).trim():defaultDate;
