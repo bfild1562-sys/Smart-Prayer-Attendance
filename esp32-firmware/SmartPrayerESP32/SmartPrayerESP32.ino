@@ -40,7 +40,7 @@
 #include <RTClib.h>
 #include <ArduinoJson.h>
 #include <Adafruit_GFX.h>
-#include <Adafruit_ILI9341.h>
+#include <Adafruit_ST7735.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <time.h>
@@ -48,14 +48,14 @@
 #include <Adafruit_Fingerprint.h>
 
 
-// === ESP32 production hardware: UART2, shared SPI TFT+SD, UTC RTC ===
+// === Confirmed working ESP32 hardware: ST7735 + shared SPI SD ===
 #define PIN_TFT_CS 27
 #define PIN_TFT_DC 26
-#define PIN_TFT_RST 25
-#define PIN_SD_CS 13
-#define PIN_TFT_BL 32
+#define PIN_TFT_RST 33
+#define PIN_SD_CS 5
+#define BUZZER_PIN 25
 RTC_DS3231 rtc;
-Adafruit_ILI9341 tft(PIN_TFT_CS,PIN_TFT_DC,PIN_TFT_RST);
+Adafruit_ST7735 tft(PIN_TFT_CS,PIN_TFT_DC,PIN_TFT_RST);
 SemaphoreHandle_t sdMutex;
 bool sdOK=false,rtcOK=false;
 String lastMark="READY";
@@ -145,36 +145,58 @@ String recordAttendance(uint16_t slot,uint16_t confidence){
   return phase;
 }
 static void drawHeader(){
- tft.fillScreen(ILI9341_NAVY);tft.setTextColor(ILI9341_WHITE,ILI9341_NAVY);
- tft.setTextSize(2);tft.setCursor(14,14);tft.print("SMART PRAYER");
- tft.drawFastHLine(14,40,290,ILI9341_CYAN);
+  tft.fillScreen(ST77XX_BLACK);
+  tft.setTextWrap(false);
+  tft.setTextColor(ST77XX_CYAN,ST77XX_BLACK);
+  tft.setTextSize(1);
+  tft.setCursor(4,4);
+  tft.print("SMART PRAYER ATTENDANCE");
+  tft.drawFastHLine(3,17,tft.width()-6,ST77XX_WHITE);
+}
+static bool isAsciiName(const String &value){
+  for(size_t i=0;i<value.length();i++) if((uint8_t)value[i]>=0x80) return false;
+  return true;
 }
 void updateDeviceUI(){
- if(millis()-lastDisplay<1000)return;lastDisplay=millis();
- if(!lockSD())return;
- drawHeader();tft.setTextSize(2);
- if(!rtcOK){tft.setTextColor(ILI9341_RED);tft.setCursor(12,65);tft.print("RTC unavailable");unlockSD();return;}
- uint32_t unixTime=rtc.now().unixtime();DateTime local(unixTime+19800);
- char str[24];snprintf(str,sizeof(str),"%02d:%02d:%02d",local.hour(),local.minute(),local.second());
- tft.setCursor(70,52);tft.setTextSize(3);tft.print(str);
- String phase=findWindow(unixTime);
- tft.setTextSize(2);tft.setCursor(14,110);
- tft.setTextColor(phase=="PRESENT"?ILI9341_GREEN:phase=="RED_MARK"?ILI9341_RED:ILI9341_YELLOW,ILI9341_NAVY);
- tft.print(phase.substring(0,24));
- tft.setTextColor(ILI9341_WHITE,ILI9341_NAVY);
- tft.setTextSize(1);tft.setCursor(12,145);tft.print("INDEX NUMBER");
- tft.setTextSize(3);tft.setCursor(12,158);tft.print(lastAdmission.substring(0,10));
- tft.setTextSize(2);tft.setCursor(12,196);tft.print(lastStudentName.substring(0,22));
- tft.setTextSize(1);tft.setCursor(12,220);tft.print(sdOK?"SD READY":"SD ERROR");
- tft.setCursor(160,220);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
- unlockSD();
+  if(millis()-lastDisplay<500)return;
+  lastDisplay=millis();
+  if(!lockSD())return;
+  drawHeader();
+  if(!rtcOK){
+    tft.setTextColor(ST77XX_RED,ST77XX_BLACK);
+    tft.setTextSize(1);tft.setCursor(8,32);tft.print("RTC UNAVAILABLE");
+    unlockSD();return;
+  }
+  uint32_t unixTime=rtc.now().unixtime();
+  DateTime local(unixTime+19800);
+  char clockText[16];
+  snprintf(clockText,sizeof(clockText),"%02d:%02d:%02d",local.hour(),local.minute(),local.second());
+  tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
+  tft.setTextSize(2);tft.setCursor(24,23);tft.print(clockText);
+
+  String phase=findWindow(unixTime);
+  uint16_t phaseColor=phase=="PRESENT"?ST77XX_GREEN:phase=="RED_MARK"?ST77XX_RED:ST77XX_YELLOW;
+  tft.setTextColor(phaseColor,ST77XX_BLACK);
+  tft.setTextSize(2);tft.setCursor(8,47);tft.print(phase.substring(0,12));
+
+  tft.setTextColor(ST77XX_CYAN,ST77XX_BLACK);
+  tft.setTextSize(1);tft.setCursor(8,72);tft.print("ADMISSION / INDEX NO.");
+  tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
+  tft.setTextSize(3);tft.setCursor(8,84);tft.print(lastAdmission.substring(0,8));
+  tft.setTextSize(1);tft.setCursor(8,116);
+  if(lastStudentName.length()==0) tft.print("PLACE FINGER");
+  else if(isAsciiName(lastStudentName)) tft.print(lastStudentName.substring(0,24));
+  else tft.print("ARABIC NAME: FONT REQUIRED");
+  unlockSD();
 }
 void initHardware(){
   sdMutex=xSemaphoreCreateMutex();
-  SPI.begin(18,19,23);
+  SPI.begin(18,19,23,PIN_SD_CS);
+  pinMode(PIN_TFT_CS,OUTPUT);digitalWrite(PIN_TFT_CS,HIGH);
   pinMode(PIN_SD_CS,OUTPUT);digitalWrite(PIN_SD_CS,HIGH);
-  pinMode(PIN_TFT_BL,OUTPUT);digitalWrite(PIN_TFT_BL,HIGH);
-  tft.begin();tft.setRotation(1);drawHeader();
+  tft.initR(INITR_BLACKTAB);
+  tft.setRotation(1);
+  drawHeader();
   sdOK=SD.begin(PIN_SD_CS,SPI,4000000);
   Wire.begin(21,22);rtcOK=rtc.begin();
   if(sdOK)loadConfig();
@@ -270,7 +292,6 @@ const uint8_t SCANS_PER_TEMPLATE = 6;
 const uint8_t R503PRO_LED_GREEN = 0x04;
 
 // -------- BUZZER CONFIGURATION --------
-#define BUZZER_PIN 14  // GPIO5; does not conflict with fingerprint D5/D6.
 const bool PASSIVE_BUZZER = true; // false for an ACTIVE buzzer (fixed pitch).
 
 struct SoundNote { uint16_t hz; uint16_t onMs; uint16_t gapMs; };
