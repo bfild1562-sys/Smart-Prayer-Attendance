@@ -59,9 +59,11 @@ Adafruit_ILI9341 tft(PIN_TFT_CS,PIN_TFT_DC,PIN_TFT_RST);
 SemaphoreHandle_t sdMutex;
 bool sdOK=false,rtcOK=false;
 String lastMark="READY";
+String lastAdmission="";
+String lastStudentName="";
 uint32_t lastDisplay=0;
 unsigned long lastCloudSync=0;
-DynamicJsonDocument configDoc(65536);
+DynamicJsonDocument configDoc(196608);
 int nextSeq=0;
 String recordAttendance(uint16_t slot,uint16_t confidence);
 void initHardware();
@@ -100,6 +102,11 @@ static String findWindow(uint32_t utc,int number=0){
   }
   return active>1?"MULTIPLE_OPEN_SESSIONS":active==0?"CLOSED":result;
 }
+static String matchStudentAdmission(int number){
+  JsonArray students=configDoc["students"].as<JsonArray>();
+  for(JsonObject s:students)if(s["fingerprint_number"].as<int>()==number)return s["admission"].as<String>();
+  return "";
+}
 static String matchStudentName(int number){
   JsonArray students=configDoc["students"].as<JsonArray>();
   for(JsonObject s:students)if(s["fingerprint_number"].as<int>()==number)return s["name"].as<String>();
@@ -114,7 +121,10 @@ static String queueFile="/queue.jsonl";
 String recordAttendance(uint16_t slot,uint16_t confidence){
   if(!rtcOK||rtc.lostPower())return "RTC NOT SET";
   uint32_t utc=rtc.now().unixtime();if(utc<1760000000UL)return "INVALID RTC";
-  String phase=findWindow(utc,(slot+1)/2);if(phase!="PRESENT"&&phase!="RED_MARK")return phase;
+  uint16_t studentNumber=(slot+1)/2;
+  String phase=findWindow(utc,studentNumber);if(phase!="PRESENT"&&phase!="RED_MARK")return phase;
+  lastAdmission=matchStudentAdmission(studentNumber);
+  lastStudentName=matchStudentName(studentNumber);
   if(!sdOK)return "SD ERROR";
   StaticJsonDocument<300> doc;
   doc["event_id"]=String(SPA_DEVICE_ID)+"-"+String(utc)+"-"+String(slot)+"-"+String(++nextSeq);
@@ -127,7 +137,7 @@ String recordAttendance(uint16_t slot,uint16_t confidence){
   line += '\n';
   size_t n=file.print(line);file.flush();file.close();unlockSD();
   if(n!=line.length())return "SD WRITE INCOMPLETE";
-  lastMark=matchStudentName((slot+1)/2)+" "+phase;
+  lastMark=lastAdmission+" "+lastStudentName+" "+phase;
   return phase;
 }
 static void drawHeader(){
@@ -148,7 +158,7 @@ void updateDeviceUI(){
  tft.setTextColor(phase=="PRESENT"?ILI9341_GREEN:phase=="RED_MARK"?ILI9341_RED:ILI9341_YELLOW,ILI9341_NAVY);
  tft.print(phase.substring(0,24));
  tft.setTextColor(ILI9341_WHITE,ILI9341_NAVY);tft.setTextSize(1);
- tft.setCursor(12,152);tft.print(lastMark.substring(0,45));
+ tft.setCursor(12,152);tft.print(lastMark.substring(0,45)); // Legacy combined result line; replaced by ID/name lines below.
  tft.setCursor(12,191);tft.print(sdOK?"SD READY":"SD ERROR");
  tft.setCursor(160,191);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
  unlockSD();
@@ -183,7 +193,7 @@ static bool cloudRequest(bool get,String endpoint,String body,String &response){
 }
 static void refreshConfig(){
  String body;if(!cloudRequest(true,"/api/v1/device/config","",body))return;
- DynamicJsonDocument fresh(65536);
+ DynamicJsonDocument fresh(196608);
  if(deserializeJson(fresh,body))return;
  if(!fresh["ok"].as<bool>())return;
  // Server wraps payload in {ok,data}; keep only the actual config.
