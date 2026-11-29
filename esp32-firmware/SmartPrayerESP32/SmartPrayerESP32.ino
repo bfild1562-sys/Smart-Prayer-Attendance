@@ -694,7 +694,7 @@ bool ready() {
 }
 
 void sendStatus() {
-  uint8_t done = (templatesSaved ? (templatesSaved - 1) * 6 : 0) + completedInTemplate;
+  uint8_t done = templatesSaved * 6 + completedInTemplate;
   uint8_t totalScans = templatesWanted * 6;
   if (done > totalScans) done = totalScans;
   String json;
@@ -938,6 +938,7 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
       if (id != expected) { failOperation(0xFE,"AutoEnroll (wrong returned storage ID)"); return; }
       completedInTemplate = 6;
       templatesSaved++;
+      completedInTemplate = 0; // Saved captures are counted by templatesSaved.
       state = ST_WAIT_LIFT;
       stateStart = millis();
       recount();
