@@ -432,7 +432,9 @@ public class MainActivity extends Activity {
         if(!staff.signedIn())return;
         try{staff.requireAdminAccess();}catch(Exception e){toast(e.getMessage());return;}
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("text/csv");
+        // Android document providers label CSV inconsistently; allow all files
+        // and validate the selected file's CSV content after selection.
+        i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");
         try{choosingDocument=true;startActivityForResult(i,REPAIR);}
         catch(android.content.ActivityNotFoundException e){choosingDocument=false;toast("No document picker available.");}
     }
