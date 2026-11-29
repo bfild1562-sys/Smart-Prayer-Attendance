@@ -259,6 +259,7 @@ public class MainActivity extends Activity {
         return value;
     }
     private void save(JSONObject d,String actor)throws JSONException{
+        staff.requireAdminAccess();
         ContentValues v=new ContentValues();
         v.put("name",field(d,"name",120));v.put("admission",field(d,"admission",60));v.put("group_name",field(d,"group_name",80));
         String date=field(d,"enrolled",10);
@@ -407,6 +408,7 @@ public class MainActivity extends Activity {
     }
     private void pick(boolean export){
         if(!staff.signedIn())return;
+        if(!export){try{staff.requireAdminAccess();}catch(Exception e){toast(e.getMessage());return;}}
         Intent i=new Intent(export?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);i.setType(export?"text/csv":"*/*");
         if(export)i.putExtra(Intent.EXTRA_TITLE,"Prayer_Students.csv");
