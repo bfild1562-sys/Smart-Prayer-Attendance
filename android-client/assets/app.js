@@ -69,12 +69,13 @@ function dashboard(){
 let studentQuery='',studentGroup='';
 function students(){
  refreshData();layout('students','Add, search and manage student records stored on this phone.',
- `<div class="buttons" style="margin-bottom:15px">${auth.admin?button('+ Add student','student-add'):''}${button('Import CSV','import',{style:'secondary'})}${button('Export CSV','export',{style:'secondary'})}</div>`+
+ `<div class="buttons" style="margin-bottom:15px">${auth.admin?button('+ Add student','student-add'):''}${button('Import CSV','import',{style:'secondary'})}${button('Export CSV','export',{style:'secondary'})}${auth.admin?button('Repair Arabic classes','repair-classes',{style:'secondary'}):''}</div>`+
+ (auth.admin?`<div class="card soft"><strong>Fingerprint registration</strong><p>Connect this phone to the ESP32 fingerprint Wi-Fi first. Then use Register fingerprint beside a student to open the device console with that student's assigned fingerprint number.</p></div>`:'');
  `<div class="card"><div class="form-grid">${field('Search name or admission','student_search',studentQuery,'search','placeholder="Search 750 students"')}${selectField('Class / group','student_group',[{value:'',label:'All groups'},...[...new Set(people.map(p=>p.group_name))].sort().map(g=>({value:g,label:g}))],studentGroup)}</div><div id="student-list"></div></div>`);
  document.querySelector('[name=student_search]').oninput=e=>{studentQuery=e.target.value;drawStudents();};document.querySelector('[name=student_group]').onchange=e=>{studentGroup=e.target.value;drawStudents();};drawStudents();
 }
 function drawStudents(){let box=document.querySelector('#student-list');if(!box)return;let q=studentQuery.trim().toLowerCase(),rows=people.filter(p=>(!studentGroup||p.group_name===studentGroup)&&(!q||[p.name,p.admission,p.group_name].some(v=>v.toLowerCase().includes(q))));
- box.innerHTML=`<small>${rows.length} of ${people.length} students</small>`+(rows.length?rows.slice(0,750).map(p=>`<div class="list-item row between"><div><div class="item-title">${esc(p.name)}</div><small>${esc(p.admission)} · ${esc(p.group_name)} · ${p.active?'Active':'Inactive'}${p.fingerprint_number?' · Fingerprint #'+p.fingerprint_number:''}</small></div>${auth.admin?button('Edit','student-edit',{id:p.id,style:'secondary',small:true}):''}</div>`).join(''):empty('No students match this search.'))+(rows.length>750?'<small>Showing first 750. Narrow the search to find others.</small>':'');
+ box.innerHTML=`<small>${rows.length} of ${people.length} students</small>`+(rows.length?rows.slice(0,750).map(p=>`<div class="list-item row between"><div><div class="item-title">${esc(p.name)}</div><small>${esc(p.admission)} · ${esc(p.group_name)} · ${p.active?'Active':'Inactive'}${p.fingerprint_number?' · Fingerprint #'+p.fingerprint_number:''}</small></div>${auth.admin?`<div class="buttons">${button('Register fingerprint','fingerprint-open',{id:p.id,style:'secondary',small:true})}${button('Edit','student-edit',{id:p.id,style:'secondary',small:true})}</div>`:''}</div>`).join(''):empty('No students match this search.'))+(rows.length>750?'<small>Showing first 750. Narrow the search to find others.</small>':'');
 }
 function studentEditor(p={}){
  editStudent=p;layout('students',p.id?'Edit student':'Create student',`<div class="card"><form id="student-save"><h2>${p.id?'Edit':'Add'} student</h2><div class="form-grid">${field('Full name','name',p.name||'','text','maxlength="120"')}${field('Admission number','admission',p.admission||'','text','maxlength="60"')}${field('Class / group','group_name',p.group_name||'','text','maxlength="80"')}${field('Internal fingerprint number (auto if blank)','fingerprint_number',p.fingerprint_number??'','number','min="1" max="750"')}${field('Enrollment date','enrolled',p.enrolled||today(),'date')}${selectField('Status','active',[{label:'Active',value:'1'},{label:'Inactive',value:'0'}],p.active===false?'0':'1')}</div><div class="buttons"><button class="btn" type="submit">Save student</button>${button('Cancel','students',{style:'secondary'})}</div></form></div>`);
@@ -205,6 +206,15 @@ document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b)
  case 'student-add':if(auth.admin)studentEditor();break;
  case 'student-edit':if(auth.admin)studentEditor(people.find(p=>p.id===id));break;
  case 'import':case'export':api(action);showToast('Choose a file using the Android document picker.');break;
+ case 'repair-classes':if(!auth.admin)throw Error('Administrator access required.');api('repairClasses');showToast('Choose the original student CSV. Only class names will be repaired.');break;
+ case 'fingerprint-open':{
+   if(!auth.admin)throw Error('Administrator access required.');
+   const student=people.find(p=>p.id===id);
+   if(!student||!student.fingerprint_number)throw Error('Save this student and assign a fingerprint number first.');
+   api('fingerprintOpen',{number:Number(student.fingerprint_number)});
+   showToast('Opening fingerprint console for '+student.name+'. Make sure the phone is connected to the ESP32 Wi-Fi.');
+   break;
+ }
  case 'attendance-export':api('attendanceExport',{from:reportMonth+'-01',to:(()=>{let [y,m]=reportMonth.split('-').map(Number);return reportMonth+'-'+pad(new Date(y,m,0).getDate());})()});showToast('Choose a destination for the attendance CSV.');break;
  case 'logs':logs();break;
  case 'event-edit':editEvent=events.find(x=>x.id===id);eventPage();break;
