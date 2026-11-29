@@ -265,13 +265,42 @@ public class MainActivity extends Activity {
         try{LocalDate.parse(date);}catch(java.time.DateTimeException e){throw new IllegalArgumentException("Choose a valid enrollment date.");}
         v.put("enrolled",date);v.put("active",d.getBoolean("active")?1:0);
         String fn=d.optString("fingerprint_number","").trim();
-        if(fn.isEmpty())v.putNull("fingerprint_number");
-        else{try{int num=Integer.parseInt(fn);if(num<1||num>750)throw new NumberFormatException();v.put("fingerprint_number",num);}catch(NumberFormatException e){throw new IllegalArgumentException("Fingerprint number must be between 1 and 750.");}}
+        Integer requestedFingerprint=null;
+        if(!fn.isEmpty()){
+            try{requestedFingerprint=Integer.parseInt(fn);if(requestedFingerprint<1||requestedFingerprint>750)throw new NumberFormatException();}
+            catch(NumberFormatException e){throw new IllegalArgumentException("Fingerprint number must be between 1 and 750.");}
+        }
         SQLiteDatabase db=store.getWritableDatabase();
         db.beginTransaction();
         try{
-        if(d.optString("id").isEmpty()){v.put("id",UUID.randomUUID().toString());db.insertOrThrow("students",null,v);}
-        else if(db.update("students",v,"id=?",new String[]{d.getString("id")})!=1)throw new IllegalArgumentException("Student no longer exists.");
+        String studentId=d.optString("id");
+        if(requestedFingerprint!=null){
+            v.put("fingerprint_number",requestedFingerprint);
+        }else{
+            // Keep an existing student's assigned number stable. New students receive the first free number.
+            Integer existingFingerprint=null;
+            if(!studentId.isEmpty()){
+                try(Cursor old=db.rawQuery("SELECT fingerprint_number FROM students WHERE id=?",new String[]{studentId})){
+                    if(old.moveToFirst()&&!old.isNull(0))existingFingerprint=old.getInt(0);
+                }
+            }
+            if(existingFingerprint!=null){
+                v.put("fingerprint_number",existingFingerprint);
+            }else{
+                int next=1;
+                try(Cursor used=db.rawQuery("SELECT fingerprint_number FROM students WHERE fingerprint_number IS NOT NULL ORDER BY fingerprint_number",null)){
+                    while(used.moveToNext()){
+                        int value=used.getInt(0);
+                        if(value==next)next++;
+                        else if(value>next)break;
+                    }
+                }
+                if(next>750)throw new IllegalArgumentException("All 750 fingerprint numbers are assigned. Remove or archive a student before adding another.");
+                v.put("fingerprint_number",next);
+            }
+        }
+        if(studentId.isEmpty()){v.put("id",UUID.randomUUID().toString());db.insertOrThrow("students",null,v);}
+        else if(db.update("students",v,"id=?",new String[]{studentId})!=1)throw new IllegalArgumentException("Student no longer exists.");
         staff.record(actor,d.optString("id").isEmpty()?"Added student":"Updated student",v.getAsString("admission"));
         db.setTransactionSuccessful();
         }finally{db.endTransaction();}
