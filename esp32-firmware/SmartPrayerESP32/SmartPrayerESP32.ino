@@ -341,6 +341,7 @@ uint16_t activeStudent = 1;
 uint8_t activeTemplate = 1;   // 1 or 2
 uint8_t completedInTemplate = 0; // 0..6, counted from sensor step replies
 uint8_t templatesSaved = 0;
+uint8_t templatesWanted = 2; // Each student may use one or two templates.
 int matchedSlot = -1;
 int matchedStudent = -1;
 uint16_t matchConfidence = 0;
@@ -518,10 +519,11 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 </div>
 </section>
 <section class="card">
-<h2>Enrollment · 2 templates × 6 captures</h2>
+<h2>Fingerprint enrollment</h2>
 <label for="student">Student number (1–750)</label><input id="student" type="number" min="1" max="750" value="1" inputmode="numeric">
-<p class="muted">Same finger for all 12 captures. Lift between captures and vary placement slightly. A short chirp plays after each successful capture; the registration melody plays after both templates are saved.</p>
-<div class="buttons"><button id="enroll" onclick="action('enroll')">AutoEnroll 6+6</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete two templates</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
+<label for="templates">Templates for this student</label><select id="templates"><option value="2" selected>2 templates (recommended · 12 captures)</option><option value="1">1 template (6 captures)</option></select>
+<p class="muted">Use the same finger for each template. Each template uses 6 captures. For two templates, lift your finger before the second template begins. A short chirp plays after each successful capture.</p>
+<div class="buttons"><button id="enroll" onclick="action('enroll')">Start enrollment</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete two templates</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
 <div class="notice">Enrollment never overwrites occupied slots automatically. Delete both slots before registering the same student again. Template 2 allows the same finger to be stored twice.</div>
 </section>
 <section class="card">
@@ -552,7 +554,7 @@ async function refresh(){
   const r=await fetch('/status',{cache:'no-store'}),s=await r.json();
   $('connection').textContent=s.connected?'Connected':'Offline';$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';
   const st=$('status');st.textContent=s.message;st.className=s.style;
-  $('templateProgress').textContent='Template '+s.template+' / 2';$('scanProgress').textContent=s.completed+' / 12 captures';$('bar').style.width=(s.completed/12*100)+'%';
+  $('templateProgress').textContent='Template '+s.template+' / '+(s.total_scans/6);$('scanProgress').textContent=s.completed+' / '+s.total_scans+' captures';$('bar').style.width=(s.completed/s.total_scans*100)+'%';
   $('rMatch').textContent=s.rapid_matches;$('rFail').textContent=s.rapid_failures;$('rTotal').textContent=s.rapid_matches+s.rapid_failures;
   $('rapidTag').textContent=s.rapid?'SCANNING ACTIVE':'INACTIVE';
   $('rapidTag').style.background=s.rapid?'#116e53':'#22476e';
@@ -569,9 +571,10 @@ async function refresh(){
 }
 async function action(name){
  const id=$('student').value;
- if(name==='enroll'&&!confirm('Enroll student '+id+' using 12 captures? Both slots must be empty.'))return;
+ const templates=$('templates').value;
+ if(name==='enroll'&&!confirm('Enroll student '+id+' using '+(templates==='1'?'6 captures in 1 template':'12 captures in 2 templates')+'? Existing templates will not be overwritten.'))return;
  if(name==='delete'&&!confirm('Delete both fingerprint slots for student '+id+'?'))return;
- try{const r=await fetch('/'+name,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'student='+encodeURIComponent(id)});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
+ try{const r=await fetch('/'+name,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'student='+encodeURIComponent(id)+'&templates='+encodeURIComponent(templates)});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
  await refresh();
 }
 async function rapid(which){
@@ -679,8 +682,9 @@ bool ready() {
 }
 
 void sendStatus() {
-  uint8_t done = templatesSaved * 6 + completedInTemplate;
-  if (done > 12) done = 12;
+  uint8_t done = (templatesSaved ? (templatesSaved - 1) * 6 : 0) + completedInTemplate;
+  uint8_t totalScans = templatesWanted * 6;
+  if (done > totalScans) done = totalScans;
   String json;
   json.reserve(400);
   json += "{\"connected\":" + String(sensorOK ? "true" : "false");
@@ -693,6 +697,7 @@ void sendStatus() {
   json += ",\"capacity\":" + String(sensorCapacity);
   json += ",\"template\":" + String(activeTemplate);
   json += ",\"completed\":" + String(done);
+  json += ",\"total_scans\":" + String(totalScans);
   json += ",\"matched_slot\":" + String(matchedSlot);
   json += ",\"matched_student\":" + String(matchedStudent);
   json += ",\"confidence\":" + String(matchConfidence);
@@ -727,18 +732,28 @@ void doEnroll() {
   if (!ready()) return;
   uint16_t student;
   if (!validStudent(student)) return;
+  templatesWanted = server.hasArg("templates") ? (uint8_t)server.arg("templates").toInt() : 2;
+  if (templatesWanted != 1 && templatesWanted != 2) { server.send(400,"text/plain","Choose one or two templates."); return; }
   uint16_t slot = firstSlot(student);
-  if (sensorCapacity == 0 || slot + 1 >= sensorCapacity) {
+  if (sensorCapacity == 0 || slot >= sensorCapacity || (templatesWanted == 2 && slot + 1 >= sensorCapacity)) {
     server.send(400,"text/plain","Sensor capacity unavailable or student slots out of range."); return;
   }
-  // No automatic overwriting. Protect previously enrolled students.
+  // Never overwrite an existing primary template. The second slot is checked only when requested.
   uint8_t first = finger.loadModel(slot);
-  uint8_t second = finger.loadModel(slot + 1);
-  if (first == FINGERPRINT_OK || second == FINGERPRINT_OK) {
-    server.send(409,"text/plain","At least one slot is occupied. Use Delete for this student before enrolling again."); return;
+  if (first == FINGERPRINT_OK) {
+    server.send(409,"text/plain","Primary template already exists. Delete this student's templates before re-enrolling."); return;
   }
-  if (first != 0x0C || second != 0x0C) {
-    server.send(503,"text/plain","Cannot verify both empty slots (communication or sensor error). Check sensor before enrolling."); return;
+  if (first != 0x0C) {
+    server.send(503,"text/plain","Cannot verify primary slot is empty. Check sensor communication."); return;
+  }
+  if (templatesWanted == 2) {
+    uint8_t second = finger.loadModel(slot + 1);
+    if (second == FINGERPRINT_OK) {
+      server.send(409,"text/plain","Second template slot is already occupied. Delete this student's templates before enrolling two templates."); return;
+    }
+    if (second != 0x0C) {
+      server.send(503,"text/plain","Cannot verify second slot is empty. Check sensor communication."); return;
+    }
   }
   activeStudent = student;
   templatesSaved = 0;
@@ -748,7 +763,7 @@ void doEnroll() {
   searchMs = 0;
   setRing(FINGERPRINT_LED_PURPLE);
   startNativeEnroll(1);
-  server.send(200,"text/plain","AutoEnroll started: 6 + 6 scans.");
+  server.send(200,"text/plain",templatesWanted == 1 ? "AutoEnroll started: 6 scans, one template." : "AutoEnroll started: 6 + 6 scans.");
 }
 
 void startIdentifyCommand() {
@@ -914,11 +929,14 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
       state = ST_WAIT_LIFT;
       stateStart = millis();
       recount();
-      if (activeTemplate == 1) {
+      if (activeTemplate == 1 && templatesWanted == 2) {
         say("Template 1 SAVED in slot " + String(id) + ". REMOVE finger to begin template 2.");
       } else {
         appendLog(3, activeStudent, id, 0, 0);
-        finish("SUCCESS: Student " + String(activeStudent) + " registered in slots " + String(firstSlot(activeStudent)) + " and " + String(id) + ".", "ok");
+        String detail = templatesWanted == 1
+          ? "SUCCESS: Student " + String(activeStudent) + " registered with one template in slot " + String(id) + "."
+          : "SUCCESS: Student " + String(activeStudent) + " registered in slots " + String(firstSlot(activeStudent)) + " and " + String(id) + ".";
+        finish(detail, "ok");
         playSound(3);
       }
     }
@@ -1074,7 +1092,7 @@ void processState() {
       if (millis() - stateStart > 6500UL && (millis() - stateStart < 6700UL))
         say("Please lift your finger before the next student scans.");
     }
-  } else if (state == ST_WAIT_LIFT && activeTemplate == 1) {
+  } else if (state == ST_WAIT_LIFT && activeTemplate == 1 && templatesWanted == 2) {
     if (millis() - lastPoll < 160) return;
     lastPoll = millis();
     uint8_t p = finger.getImage();
