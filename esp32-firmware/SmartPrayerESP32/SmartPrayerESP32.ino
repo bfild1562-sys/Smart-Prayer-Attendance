@@ -183,10 +183,24 @@ void updateDeviceUI(){
   tft.setTextSize(1);tft.setCursor(8,72);tft.print("ADMISSION / INDEX NO.");
   tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
   tft.setTextSize(3);tft.setCursor(8,84);tft.print(lastAdmission.substring(0,8));
-  tft.setTextSize(1);tft.setCursor(8,116);
-  if(lastStudentName.length()==0) tft.print("PLACE FINGER");
-  else if(isAsciiName(lastStudentName)) tft.print(lastStudentName.substring(0,24));
-  else tft.print("ARABIC NAME: FONT REQUIRED");
+  tft.setTextSize(1);tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
+  if(lastStudentName.length()==0){
+    tft.setCursor(8,116);tft.print("PLACE FINGER");
+  } else if(isAsciiName(lastStudentName)){
+    // Split longer English names over two lines; keep all text inside 160x128.
+    String displayName=lastStudentName;
+    displayName.trim();
+    if(displayName.length()>25){
+      int splitAt=displayName.lastIndexOf(' ',25);
+      if(splitAt<8) splitAt=25;
+      tft.setCursor(8,112);tft.print(displayName.substring(0,splitAt));
+      tft.setCursor(8,122);tft.print(displayName.substring(splitAt+1,48));
+    } else {
+      tft.setCursor(8,117);tft.print(displayName);
+    }
+  } else {
+    tft.setCursor(8,117);tft.print("CHECK STUDENT NAME");
+  }
   unlockSD();
 }
 void initHardware(){
