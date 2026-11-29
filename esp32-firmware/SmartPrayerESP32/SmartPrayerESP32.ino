@@ -1,5 +1,5 @@
 /*
- R503Pro / ESP32 WROOM32 — 300 students, 2 templates/student,
+ R503Pro / ESP32 WROOM32 — 750 students, 2 templates/student,
  6 native AutoEnroll captures/template (12 captures/student).
 
  Uses manufacturer's native AutoEnroll 0x31 and AutoIdentify 0x32.
@@ -248,7 +248,7 @@ WebServer server(80);
 
 const char *AP_SSID = SPA_AP_SSID;
 const char *AP_PASS = SPA_AP_PASSWORD;
-const uint16_t MAX_STUDENTS = 300;
+const uint16_t MAX_STUDENTS = 750;
 const uint8_t SCANS_PER_TEMPLATE = 6;
 // R503Pro manual lists GREEN as Aura LED color index 0x04.
 const uint8_t R503PRO_LED_GREEN = 0x04;
@@ -497,7 +497,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 </style>
 </head>
 <body><main>
-<header><h1>Fingerprint Attendance Console</h1><p>R503Pro · ESP32 · 300 Students · AutoEnroll 6+6 · AutoIdentify</p></header>
+<header><h1>Fingerprint Attendance Console</h1><p>R503Pro · ESP32 · 750 Students · AutoEnroll 6+6 · AutoIdentify</p></header>
 <section class="card"><div class="stats">
 <div class="stat"><span>Sensor</span><strong id="connection">Checking</strong></div>
 <div class="stat"><span>Stored templates</span><strong id="stored">–</strong></div>
@@ -519,7 +519,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 </section>
 <section class="card">
 <h2>Enrollment · 2 templates × 6 captures</h2>
-<label for="student">Student number (1–300)</label><input id="student" type="number" min="1" max="300" value="1" inputmode="numeric">
+<label for="student">Student number (1–750)</label><input id="student" type="number" min="1" max="750" value="1" inputmode="numeric">
 <p class="muted">Same finger for all 12 captures. Lift between captures and vary placement slightly. A short chirp plays after each successful capture; the registration melody plays after both templates are saved.</p>
 <div class="buttons"><button id="enroll" onclick="action('enroll')">AutoEnroll 6+6</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete two templates</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
 <div class="notice">Enrollment never overwrites occupied slots automatically. Delete both slots before registering the same student again. Template 2 allows the same finger to be stored twice.</div>
@@ -662,12 +662,12 @@ uint16_t studentFromSlot(uint16_t slot) { return (slot + 1) / 2; }
 bool validStudent(uint16_t &out) {
   if (!server.hasArg("student")) { server.send(400,"text/plain","Missing student ID."); return false; }
   String x = server.arg("student");
-  if (x.length() < 1 || x.length() > 3) { server.send(400,"text/plain","Student must be 1..300."); return false; }
+  if (x.length() < 1 || x.length() > 3) { server.send(400,"text/plain","Student must be 1..750."); return false; }
   for (size_t i = 0; i < x.length(); i++) {
     if (x[i] < '0' || x[i] > '9') { server.send(400,"text/plain","Invalid student ID."); return false; }
   }
   long n = x.toInt();
-  if (n < 1 || n > MAX_STUDENTS) { server.send(400,"text/plain","Student must be 1..300."); return false; }
+  if (n < 1 || n > MAX_STUDENTS) { server.send(400,"text/plain","Student must be 1..750."); return false; }
   out = (uint16_t)n;
   return true;
 }
@@ -753,8 +753,8 @@ void doEnroll() {
 
 void startIdentifyCommand() {
   setRing(FINGERPRINT_LED_BLUE);
-  uint16_t slotsToSearch = 600;
-  if (sensorCapacity != 0 && sensorCapacity <= 601) slotsToSearch = sensorCapacity - 1;
+  uint16_t slotsToSearch = 1500;
+  if (sensorCapacity != 0 && sensorCapacity <= 1501) slotsToSearch = sensorCapacity - 1;
   const uint8_t params[] = {
     MATCH_SECURITY_LEVEL,
     0, 1, (uint8_t)(slotsToSearch >> 8), (uint8_t)slotsToSearch,
@@ -955,7 +955,7 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
     searchMs = millis() - (firstCaptureAt ? firstCaptureAt : stateStart);
     matchedSlot = id;
     matchConfidence = score;
-    if (id >= 1 && id <= 600) {
+    if (id >= 1 && id <= 1500) {
       matchedStudent = studentFromSlot(id);
       lastResultKind = 1;
       if (rapidMode) rapidMatches++;
