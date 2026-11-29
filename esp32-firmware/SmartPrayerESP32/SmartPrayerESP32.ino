@@ -157,10 +157,12 @@ void updateDeviceUI(){
  tft.setTextSize(2);tft.setCursor(14,110);
  tft.setTextColor(phase=="PRESENT"?ILI9341_GREEN:phase=="RED_MARK"?ILI9341_RED:ILI9341_YELLOW,ILI9341_NAVY);
  tft.print(phase.substring(0,24));
- tft.setTextColor(ILI9341_WHITE,ILI9341_NAVY);tft.setTextSize(1);
- tft.setCursor(12,152);tft.print(lastMark.substring(0,45)); // Legacy combined result line; replaced by ID/name lines below.
- tft.setCursor(12,191);tft.print(sdOK?"SD READY":"SD ERROR");
- tft.setCursor(160,191);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
+ tft.setTextColor(ILI9341_WHITE,ILI9341_NAVY);
+ tft.setTextSize(1);tft.setCursor(12,145);tft.print("INDEX NUMBER");
+ tft.setTextSize(3);tft.setCursor(12,158);tft.print(lastAdmission.substring(0,10));
+ tft.setTextSize(2);tft.setCursor(12,196);tft.print(lastStudentName.substring(0,22));
+ tft.setTextSize(1);tft.setCursor(12,220);tft.print(sdOK?"SD READY":"SD ERROR");
+ tft.setCursor(160,220);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
  unlockSD();
 }
 void initHardware(){
