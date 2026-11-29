@@ -122,9 +122,13 @@ String recordAttendance(uint16_t slot,uint16_t confidence){
   if(!rtcOK||rtc.lostPower())return "RTC NOT SET";
   uint32_t utc=rtc.now().unixtime();if(utc<1760000000UL)return "INVALID RTC";
   uint16_t studentNumber=(slot+1)/2;
-  String phase=findWindow(utc,studentNumber);if(phase!="PRESENT"&&phase!="RED_MARK")return phase;
   lastAdmission=matchStudentAdmission(studentNumber);
   lastStudentName=matchStudentName(studentNumber);
+  String phase=findWindow(utc,studentNumber);
+  if(phase!="PRESENT"&&phase!="RED_MARK"){
+    lastMark=lastAdmission+" "+lastStudentName+" "+phase;
+    return phase;
+  }
   if(!sdOK)return "SD ERROR";
   StaticJsonDocument<300> doc;
   doc["event_id"]=String(SPA_DEVICE_ID)+"-"+String(utc)+"-"+String(slot)+"-"+String(++nextSeq);
