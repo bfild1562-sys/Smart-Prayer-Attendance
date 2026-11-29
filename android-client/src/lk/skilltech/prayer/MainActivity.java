@@ -45,7 +45,7 @@ public class MainActivity extends Activity {
     private final Runnable foregroundSync=new Runnable(){
         public void run(){if(central!=null && staff!=null && staff.signedIn() && !restoreInProgress)central.requestSync();syncHandler.postDelayed(this,120000);}
     };
-    private static final int EXPORT=100, IMPORT=101, EXPORT_ATTENDANCE=102, RESTORE_BACKUP=103;
+    private static final int EXPORT=100, IMPORT=101, EXPORT_ATTENDANCE=102, RESTORE_BACKUP=103, REPAIR=104;
 
     static final class Store extends SQLiteOpenHelper {
         Store(Context c){super(c,"students.sqlite",null,5);}
@@ -216,6 +216,19 @@ public class MainActivity extends Activity {
                 case "save":save(d,staff.identity());central.requestSync();return pack(true,null);
                 case "export":case "import":
                     runOnUiThread(()->pick(action.equals("export")));return pack(true,null);
+                case "repairClasses":
+                    staff.requireAdminAccess();
+                    runOnUiThread(()->pickRepair());
+                    return pack(true,null);
+                case "fingerprintOpen":
+                    staff.requireAdminAccess();
+                    int fingerprintNumber=d.getInt("number");
+                    if(fingerprintNumber<1||fingerprintNumber>750)throw new IllegalArgumentException("Student fingerprint number must be between 1 and 750.");
+                    runOnUiThread(()->{
+                        Intent intent=new Intent(Intent.ACTION_VIEW,Uri.parse("http://192.168.4.1/?student="+fingerprintNumber));
+                        try{startActivity(intent);}catch(android.content.ActivityNotFoundException e){toast("No browser is available to open the ESP32 fingerprint console.");}
+                    });
+                    return pack(true,null);
                 default:throw new IllegalArgumentException("Unknown operation.");
                 }
             }catch(android.database.sqlite.SQLiteConstraintException e){return pack(null,"This admission number is already in use.");}
@@ -259,19 +272,49 @@ public class MainActivity extends Activity {
         return value;
     }
     private void save(JSONObject d,String actor)throws JSONException{
+        staff.requireAdminAccess();
         ContentValues v=new ContentValues();
         v.put("name",field(d,"name",120));v.put("admission",field(d,"admission",60));v.put("group_name",field(d,"group_name",80));
         String date=field(d,"enrolled",10);
         try{LocalDate.parse(date);}catch(java.time.DateTimeException e){throw new IllegalArgumentException("Choose a valid enrollment date.");}
         v.put("enrolled",date);v.put("active",d.getBoolean("active")?1:0);
         String fn=d.optString("fingerprint_number","").trim();
-        if(fn.isEmpty())v.putNull("fingerprint_number");
-        else{try{int num=Integer.parseInt(fn);if(num<1||num>300)throw new NumberFormatException();v.put("fingerprint_number",num);}catch(NumberFormatException e){throw new IllegalArgumentException("Fingerprint number must be between 1 and 300.");}}
+        Integer requestedFingerprint=null;
+        if(!fn.isEmpty()){
+            try{requestedFingerprint=Integer.parseInt(fn);if(requestedFingerprint<1||requestedFingerprint>750)throw new NumberFormatException();}
+            catch(NumberFormatException e){throw new IllegalArgumentException("Fingerprint number must be between 1 and 750.");}
+        }
         SQLiteDatabase db=store.getWritableDatabase();
         db.beginTransaction();
         try{
-        if(d.optString("id").isEmpty()){v.put("id",UUID.randomUUID().toString());db.insertOrThrow("students",null,v);}
-        else if(db.update("students",v,"id=?",new String[]{d.getString("id")})!=1)throw new IllegalArgumentException("Student no longer exists.");
+        String studentId=d.optString("id");
+        if(requestedFingerprint!=null){
+            v.put("fingerprint_number",requestedFingerprint);
+        }else{
+            // Keep an existing student's assigned number stable. New students receive the first free number.
+            Integer existingFingerprint=null;
+            if(!studentId.isEmpty()){
+                try(Cursor old=db.rawQuery("SELECT fingerprint_number FROM students WHERE id=?",new String[]{studentId})){
+                    if(old.moveToFirst()&&!old.isNull(0))existingFingerprint=old.getInt(0);
+                }
+            }
+            if(existingFingerprint!=null){
+                v.put("fingerprint_number",existingFingerprint);
+            }else{
+                int next=1;
+                try(Cursor used=db.rawQuery("SELECT fingerprint_number FROM students WHERE fingerprint_number IS NOT NULL ORDER BY fingerprint_number",null)){
+                    while(used.moveToNext()){
+                        int value=used.getInt(0);
+                        if(value==next)next++;
+                        else if(value>next)break;
+                    }
+                }
+                if(next>750)throw new IllegalArgumentException("All 750 fingerprint numbers are assigned. Remove or archive a student before adding another.");
+                v.put("fingerprint_number",next);
+            }
+        }
+        if(studentId.isEmpty()){v.put("id",UUID.randomUUID().toString());db.insertOrThrow("students",null,v);}
+        else if(db.update("students",v,"id=?",new String[]{studentId})!=1)throw new IllegalArgumentException("Student no longer exists.");
         staff.record(actor,d.optString("id").isEmpty()?"Added student":"Updated student",v.getAsString("admission"));
         db.setTransactionSuccessful();
         }finally{db.endTransaction();}
@@ -378,11 +421,47 @@ public class MainActivity extends Activity {
     }
     private void pick(boolean export){
         if(!staff.signedIn())return;
+        if(!export){try{staff.requireAdminAccess();}catch(Exception e){toast(e.getMessage());return;}}
         Intent i=new Intent(export?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);i.setType(export?"text/csv":"*/*");
         if(export)i.putExtra(Intent.EXTRA_TITLE,"Prayer_Students.csv");
         try{choosingDocument=true;startActivityForResult(i,export?EXPORT:IMPORT);}
         catch(android.content.ActivityNotFoundException e){choosingDocument=false;toast("No document picker available.");}
+    }
+    private void pickRepair(){
+        if(!staff.signedIn())return;
+        try{staff.requireAdminAccess();}catch(Exception e){toast(e.getMessage());return;}
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        // Android document providers label CSV inconsistently; allow all files
+        // and validate the selected file's CSV content after selection.
+        i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");
+        try{choosingDocument=true;startActivityForResult(i,REPAIR);}
+        catch(android.content.ActivityNotFoundException e){choosingDocument=false;toast("No document picker available.");}
+    }
+
+    // Repair only the class/group field. Admission numbers, names, active flags,
+    // enrollment dates and assigned fingerprint numbers are deliberately untouched.
+    private int repairClassNames(java.util.List<JSONObject> rows) throws JSONException {
+        staff.requireAdminAccess();
+        SQLiteDatabase db=store.getWritableDatabase();
+        java.util.HashSet<String> seen=new java.util.HashSet<>();
+        db.beginTransaction();
+        try{
+            for(JSONObject row:rows){
+                String admission=row.getString("admission").trim();
+                String group=row.getString("group_name").trim();
+                if(admission.isEmpty()||group.isEmpty()||group.indexOf('?')>=0)
+                    throw new IllegalArgumentException("The CSV has a missing admission/class value or damaged '?' characters. No changes were saved.");
+                if(!seen.add(admission.toLowerCase(java.util.Locale.ROOT)))
+                    throw new IllegalArgumentException("Duplicate admission number in the repair CSV: "+admission+". No changes were saved.");
+                ContentValues values=new ContentValues();
+                values.put("group_name",group);
+                if(db.update("students",values,"admission=?",new String[]{admission})!=1)
+                    throw new IllegalArgumentException("Admission number "+admission+" was not found on this phone. No class names were changed.");
+            }
+            db.setTransactionSuccessful();
+            return rows.size();
+        }finally{db.endTransaction();}
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
@@ -410,12 +489,20 @@ public class MainActivity extends Activity {
                 }else{
                     byte[] buffer=new byte[8192];ByteArrayOutputStream bytes=new ByteArrayOutputStream();
                     try(InputStream in=getContentResolver().openInputStream(uri)){int n;while((n=in.read(buffer))!=-1){if(bytes.size()+n>2000000)throw new IOException("File exceeds 2 MB.");bytes.write(buffer,0,n);}}
-                    java.util.List<JSONObject> rows=Csv.read(bytes.toString("UTF-8"));
-                    SQLiteDatabase db=store.getWritableDatabase();db.beginTransaction();
-                    try{for(JSONObject row:rows)save(row,actor);db.setTransactionSuccessful();}finally{db.endTransaction();}
-                    msg=rows.size()+" students imported.";
+                    java.util.List<JSONObject> rows=Csv.read(Csv.decode(bytes.toByteArray()));
+                    if(request==REPAIR){
+                        int repaired=repairClassNames(rows);
+                        msg=repaired+" student class names repaired. Student names, admission numbers and fingerprint assignments were not changed.";
+                    }else{
+                        SQLiteDatabase db=store.getWritableDatabase();db.beginTransaction();
+                        try{for(JSONObject row:rows)save(row,actor);db.setTransactionSuccessful();}finally{db.endTransaction();}
+                        msg=rows.size()+" students imported.";
+                    }
                 }
-            }catch(Exception e){msg=request==IMPORT?"Import failed. Check the CSV header, dates and duplicate admission numbers. No students imported.":"Export failed. Choose another file.";}
+            }catch(Exception e){
+                if(request==REPAIR)msg=e.getMessage()==null?"Class repair failed. No class names were changed.":e.getMessage();
+                else msg=request==IMPORT?"Import failed. Check the CSV header, dates and duplicate admission numbers. No students imported.":"Export failed. Choose another file.";
+            }
             String notice=msg;runOnUiThread(()->{if(!isDestroyed()){toast(notice);if(staff.signedIn())web.evaluateJavascript("window.refreshRoster && window.refreshRoster()",null);}});
         }).start();
     }

@@ -104,6 +104,7 @@ final class StaffAccounts {
         }
     }
     private void requireAdmin()throws JSONException{if(!state().optBoolean("admin"))throw new IllegalStateException("Administrator access required.");}
+    void requireAdminAccess()throws JSONException{requireAdmin();}
     JSONArray pending()throws JSONException{
         requireAdmin();JSONArray out=new JSONArray();
         try(Cursor c=db.rawQuery("SELECT id,username FROM staff WHERE approved=0 AND archived=0 ORDER BY username",null)){while(c.moveToNext())out.put(new JSONObject().put("id",c.getString(0)).put("username",c.getString(1)));}

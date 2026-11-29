@@ -1,5 +1,5 @@
 /*
- R503Pro / ESP32 WROOM32 — 300 students, 2 templates/student,
+ R503Pro / ESP32 WROOM32 — 750 students, 2 templates/student,
  6 native AutoEnroll captures/template (12 captures/student).
 
  Uses manufacturer's native AutoEnroll 0x31 and AutoIdentify 0x32.
@@ -40,7 +40,7 @@
 #include <RTClib.h>
 #include <ArduinoJson.h>
 #include <Adafruit_GFX.h>
-#include <Adafruit_ILI9341.h>
+#include <Adafruit_ST7735.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <time.h>
@@ -48,20 +48,22 @@
 #include <Adafruit_Fingerprint.h>
 
 
-// === ESP32 production hardware: UART2, shared SPI TFT+SD, UTC RTC ===
+// === Confirmed working ESP32 hardware: ST7735 + shared SPI SD ===
 #define PIN_TFT_CS 27
 #define PIN_TFT_DC 26
-#define PIN_TFT_RST 25
-#define PIN_SD_CS 13
-#define PIN_TFT_BL 32
+#define PIN_TFT_RST 33
+#define PIN_SD_CS 5
+#define BUZZER_PIN 25
 RTC_DS3231 rtc;
-Adafruit_ILI9341 tft(PIN_TFT_CS,PIN_TFT_DC,PIN_TFT_RST);
+Adafruit_ST7735 tft(PIN_TFT_CS,PIN_TFT_DC,PIN_TFT_RST);
 SemaphoreHandle_t sdMutex;
 bool sdOK=false,rtcOK=false;
 String lastMark="READY";
+String lastAdmission="";
+String lastStudentName="";
 uint32_t lastDisplay=0;
 unsigned long lastCloudSync=0;
-DynamicJsonDocument configDoc(65536);
+DynamicJsonDocument configDoc(196608);
 int nextSeq=0;
 String recordAttendance(uint16_t slot,uint16_t confidence);
 void initHardware();
@@ -100,6 +102,11 @@ static String findWindow(uint32_t utc,int number=0){
   }
   return active>1?"MULTIPLE_OPEN_SESSIONS":active==0?"CLOSED":result;
 }
+static String matchStudentAdmission(int number){
+  JsonArray students=configDoc["students"].as<JsonArray>();
+  for(JsonObject s:students)if(s["fingerprint_number"].as<int>()==number)return s["admission"].as<String>();
+  return "";
+}
 static String matchStudentName(int number){
   JsonArray students=configDoc["students"].as<JsonArray>();
   for(JsonObject s:students)if(s["fingerprint_number"].as<int>()==number)return s["name"].as<String>();
@@ -114,7 +121,14 @@ static String queueFile="/queue.jsonl";
 String recordAttendance(uint16_t slot,uint16_t confidence){
   if(!rtcOK||rtc.lostPower())return "RTC NOT SET";
   uint32_t utc=rtc.now().unixtime();if(utc<1760000000UL)return "INVALID RTC";
-  String phase=findWindow(utc,(slot+1)/2);if(phase!="PRESENT"&&phase!="RED_MARK")return phase;
+  uint16_t studentNumber=(slot+1)/2;
+  lastAdmission=matchStudentAdmission(studentNumber);
+  lastStudentName=matchStudentName(studentNumber);
+  String phase=findWindow(utc,studentNumber);
+  if(phase!="PRESENT"&&phase!="RED_MARK"){
+    lastMark=lastAdmission+" "+lastStudentName+" "+phase;
+    return phase;
+  }
   if(!sdOK)return "SD ERROR";
   StaticJsonDocument<300> doc;
   doc["event_id"]=String(SPA_DEVICE_ID)+"-"+String(utc)+"-"+String(slot)+"-"+String(++nextSeq);
@@ -127,38 +141,76 @@ String recordAttendance(uint16_t slot,uint16_t confidence){
   line += '\n';
   size_t n=file.print(line);file.flush();file.close();unlockSD();
   if(n!=line.length())return "SD WRITE INCOMPLETE";
-  lastMark=matchStudentName((slot+1)/2)+" "+phase;
+  lastMark=lastAdmission+" "+lastStudentName+" "+phase;
   return phase;
 }
 static void drawHeader(){
- tft.fillScreen(ILI9341_NAVY);tft.setTextColor(ILI9341_WHITE,ILI9341_NAVY);
- tft.setTextSize(2);tft.setCursor(14,14);tft.print("SMART PRAYER");
- tft.drawFastHLine(14,40,290,ILI9341_CYAN);
+  tft.fillScreen(ST77XX_BLACK);
+  tft.setTextWrap(false);
+  tft.setTextColor(ST77XX_CYAN,ST77XX_BLACK);
+  tft.setTextSize(1);
+  tft.setCursor(4,4);
+  tft.print("SMART PRAYER ATTENDANCE");
+  tft.drawFastHLine(3,17,tft.width()-6,ST77XX_WHITE);
+}
+static bool isAsciiName(const String &value){
+  for(size_t i=0;i<value.length();i++) if((uint8_t)value[i]>=0x80) return false;
+  return true;
 }
 void updateDeviceUI(){
- if(millis()-lastDisplay<1000)return;lastDisplay=millis();
- if(!lockSD())return;
- drawHeader();tft.setTextSize(2);
- if(!rtcOK){tft.setTextColor(ILI9341_RED);tft.setCursor(12,65);tft.print("RTC unavailable");unlockSD();return;}
- uint32_t unixTime=rtc.now().unixtime();DateTime local(unixTime+19800);
- char str[24];snprintf(str,sizeof(str),"%02d:%02d:%02d",local.hour(),local.minute(),local.second());
- tft.setCursor(70,52);tft.setTextSize(3);tft.print(str);
- String phase=findWindow(unixTime);
- tft.setTextSize(2);tft.setCursor(14,110);
- tft.setTextColor(phase=="PRESENT"?ILI9341_GREEN:phase=="RED_MARK"?ILI9341_RED:ILI9341_YELLOW,ILI9341_NAVY);
- tft.print(phase.substring(0,24));
- tft.setTextColor(ILI9341_WHITE,ILI9341_NAVY);tft.setTextSize(1);
- tft.setCursor(12,152);tft.print(lastMark.substring(0,45));
- tft.setCursor(12,191);tft.print(sdOK?"SD READY":"SD ERROR");
- tft.setCursor(160,191);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
- unlockSD();
+  if(millis()-lastDisplay<500)return;
+  lastDisplay=millis();
+  if(!lockSD())return;
+  drawHeader();
+  if(!rtcOK){
+    tft.setTextColor(ST77XX_RED,ST77XX_BLACK);
+    tft.setTextSize(1);tft.setCursor(8,32);tft.print("RTC UNAVAILABLE");
+    unlockSD();return;
+  }
+  uint32_t unixTime=rtc.now().unixtime();
+  DateTime local(unixTime+19800);
+  char clockText[16];
+  snprintf(clockText,sizeof(clockText),"%02d:%02d:%02d",local.hour(),local.minute(),local.second());
+  tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
+  tft.setTextSize(2);tft.setCursor(24,23);tft.print(clockText);
+
+  String phase=findWindow(unixTime);
+  uint16_t phaseColor=phase=="PRESENT"?ST77XX_GREEN:phase=="RED_MARK"?ST77XX_RED:ST77XX_YELLOW;
+  tft.setTextColor(phaseColor,ST77XX_BLACK);
+  tft.setTextSize(2);tft.setCursor(8,47);tft.print(phase.substring(0,12));
+
+  tft.setTextColor(ST77XX_CYAN,ST77XX_BLACK);
+  tft.setTextSize(1);tft.setCursor(8,72);tft.print("ADMISSION / INDEX NO.");
+  tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
+  tft.setTextSize(3);tft.setCursor(8,84);tft.print(lastAdmission.substring(0,8));
+  tft.setTextSize(1);tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
+  if(lastStudentName.length()==0){
+    tft.setCursor(8,116);tft.print("PLACE FINGER");
+  } else if(isAsciiName(lastStudentName)){
+    // Split longer English names over two lines; keep all text inside 160x128.
+    String displayName=lastStudentName;
+    displayName.trim();
+    if(displayName.length()>25){
+      int splitAt=displayName.lastIndexOf(' ',25);
+      if(splitAt<8) splitAt=25;
+      tft.setCursor(8,112);tft.print(displayName.substring(0,splitAt));
+      tft.setCursor(8,122);tft.print(displayName.substring(splitAt+1,48));
+    } else {
+      tft.setCursor(8,117);tft.print(displayName);
+    }
+  } else {
+    tft.setCursor(8,117);tft.print("CHECK STUDENT NAME");
+  }
+  unlockSD();
 }
 void initHardware(){
   sdMutex=xSemaphoreCreateMutex();
-  SPI.begin(18,19,23);
+  SPI.begin(18,19,23,PIN_SD_CS);
+  pinMode(PIN_TFT_CS,OUTPUT);digitalWrite(PIN_TFT_CS,HIGH);
   pinMode(PIN_SD_CS,OUTPUT);digitalWrite(PIN_SD_CS,HIGH);
-  pinMode(PIN_TFT_BL,OUTPUT);digitalWrite(PIN_TFT_BL,HIGH);
-  tft.begin();tft.setRotation(1);drawHeader();
+  tft.initR(INITR_BLACKTAB);
+  tft.setRotation(1);
+  drawHeader();
   sdOK=SD.begin(PIN_SD_CS,SPI,4000000);
   Wire.begin(21,22);rtcOK=rtc.begin();
   if(sdOK)loadConfig();
@@ -183,7 +235,7 @@ static bool cloudRequest(bool get,String endpoint,String body,String &response){
 }
 static void refreshConfig(){
  String body;if(!cloudRequest(true,"/api/v1/device/config","",body))return;
- DynamicJsonDocument fresh(65536);
+ DynamicJsonDocument fresh(196608);
  if(deserializeJson(fresh,body))return;
  if(!fresh["ok"].as<bool>())return;
  // Server wraps payload in {ok,data}; keep only the actual config.
@@ -248,13 +300,12 @@ WebServer server(80);
 
 const char *AP_SSID = SPA_AP_SSID;
 const char *AP_PASS = SPA_AP_PASSWORD;
-const uint16_t MAX_STUDENTS = 300;
+const uint16_t MAX_STUDENTS = 750;
 const uint8_t SCANS_PER_TEMPLATE = 6;
 // R503Pro manual lists GREEN as Aura LED color index 0x04.
 const uint8_t R503PRO_LED_GREEN = 0x04;
 
 // -------- BUZZER CONFIGURATION --------
-#define BUZZER_PIN 14  // GPIO5; does not conflict with fingerprint D5/D6.
 const bool PASSIVE_BUZZER = true; // false for an ACTIVE buzzer (fixed pitch).
 
 struct SoundNote { uint16_t hz; uint16_t onMs; uint16_t gapMs; };
@@ -341,6 +392,7 @@ uint16_t activeStudent = 1;
 uint8_t activeTemplate = 1;   // 1 or 2
 uint8_t completedInTemplate = 0; // 0..6, counted from sensor step replies
 uint8_t templatesSaved = 0;
+uint8_t templatesWanted = 2; // Each student may use one or two templates.
 int matchedSlot = -1;
 int matchedStudent = -1;
 uint16_t matchConfidence = 0;
@@ -497,7 +549,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 </style>
 </head>
 <body><main>
-<header><h1>Fingerprint Attendance Console</h1><p>R503Pro · ESP32 · 300 Students · AutoEnroll 6+6 · AutoIdentify</p></header>
+<header><h1>Fingerprint Attendance Console</h1><p>R503Pro · ESP32 · 750 Students · AutoEnroll 6+6 · AutoIdentify</p></header>
 <section class="card"><div class="stats">
 <div class="stat"><span>Sensor</span><strong id="connection">Checking</strong></div>
 <div class="stat"><span>Stored templates</span><strong id="stored">–</strong></div>
@@ -518,10 +570,11 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 </div>
 </section>
 <section class="card">
-<h2>Enrollment · 2 templates × 6 captures</h2>
-<label for="student">Student number (1–300)</label><input id="student" type="number" min="1" max="300" value="1" inputmode="numeric">
-<p class="muted">Same finger for all 12 captures. Lift between captures and vary placement slightly. A short chirp plays after each successful capture; the registration melody plays after both templates are saved.</p>
-<div class="buttons"><button id="enroll" onclick="action('enroll')">AutoEnroll 6+6</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete two templates</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
+<h2>Fingerprint enrollment</h2>
+<label for="student">Student number (1–750)</label><input id="student" type="number" min="1" max="750" value="1" inputmode="numeric">
+<label for="templates">Templates for this student</label><select id="templates"><option value="2" selected>2 templates (recommended · 12 captures)</option><option value="1">1 template (6 captures)</option></select>
+<p class="muted">Use the same finger for each template. Each template uses 6 captures. For two templates, lift your finger before the second template begins. A short chirp plays after each successful capture.</p>
+<div class="buttons"><button id="enroll" onclick="action('enroll')">Start enrollment</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete two templates</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
 <div class="notice">Enrollment never overwrites occupied slots automatically. Delete both slots before registering the same student again. Template 2 allows the same finger to be stored twice.</div>
 </section>
 <section class="card">
@@ -546,13 +599,17 @@ function getAdminKey(){
 function adminHeaders(){return {'X-Device-Admin':getAdminKey()};}
 
 const $=id=>document.getElementById(id);
+// Android app may open this console with ?student=<internal fingerprint number>.
+const requestedStudent=new URLSearchParams(location.search).get('student');
+if(requestedStudent && /^(?:[1-9]|[1-9][0-9]|[1-6][0-9]{2}|7[0-4][0-9]|750)$/.test(requestedStudent))
+ $('student').value=requestedStudent;
 function fmtTime(ms){let s=Math.floor(ms/1000);const h=Math.floor(s/3600);s%=3600;return h.toString().padStart(2,'0')+':'+Math.floor(s/60).toString().padStart(2,'0')+':'+(s%60).toString().padStart(2,'0')}
 async function refresh(){
  try{
   const r=await fetch('/status',{cache:'no-store'}),s=await r.json();
   $('connection').textContent=s.connected?'Connected':'Offline';$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';
   const st=$('status');st.textContent=s.message;st.className=s.style;
-  $('templateProgress').textContent='Template '+s.template+' / 2';$('scanProgress').textContent=s.completed+' / 12 captures';$('bar').style.width=(s.completed/12*100)+'%';
+  $('templateProgress').textContent='Template '+s.template+' / '+(s.total_scans/6);$('scanProgress').textContent=s.completed+' / '+s.total_scans+' captures';$('bar').style.width=(s.completed/s.total_scans*100)+'%';
   $('rMatch').textContent=s.rapid_matches;$('rFail').textContent=s.rapid_failures;$('rTotal').textContent=s.rapid_matches+s.rapid_failures;
   $('rapidTag').textContent=s.rapid?'SCANNING ACTIVE':'INACTIVE';
   $('rapidTag').style.background=s.rapid?'#116e53':'#22476e';
@@ -569,9 +626,10 @@ async function refresh(){
 }
 async function action(name){
  const id=$('student').value;
- if(name==='enroll'&&!confirm('Enroll student '+id+' using 12 captures? Both slots must be empty.'))return;
+ const templates=$('templates').value;
+ if(name==='enroll'&&!confirm('Enroll student '+id+' using '+(templates==='1'?'6 captures in 1 template':'12 captures in 2 templates')+'? Existing templates will not be overwritten.'))return;
  if(name==='delete'&&!confirm('Delete both fingerprint slots for student '+id+'?'))return;
- try{const r=await fetch('/'+name,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'student='+encodeURIComponent(id)});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
+ try{const r=await fetch('/'+name,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'student='+encodeURIComponent(id)+'&templates='+encodeURIComponent(templates)});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
  await refresh();
 }
 async function rapid(which){
@@ -662,12 +720,12 @@ uint16_t studentFromSlot(uint16_t slot) { return (slot + 1) / 2; }
 bool validStudent(uint16_t &out) {
   if (!server.hasArg("student")) { server.send(400,"text/plain","Missing student ID."); return false; }
   String x = server.arg("student");
-  if (x.length() < 1 || x.length() > 3) { server.send(400,"text/plain","Student must be 1..300."); return false; }
+  if (x.length() < 1 || x.length() > 3) { server.send(400,"text/plain","Student must be 1..750."); return false; }
   for (size_t i = 0; i < x.length(); i++) {
     if (x[i] < '0' || x[i] > '9') { server.send(400,"text/plain","Invalid student ID."); return false; }
   }
   long n = x.toInt();
-  if (n < 1 || n > MAX_STUDENTS) { server.send(400,"text/plain","Student must be 1..300."); return false; }
+  if (n < 1 || n > MAX_STUDENTS) { server.send(400,"text/plain","Student must be 1..750."); return false; }
   out = (uint16_t)n;
   return true;
 }
@@ -680,7 +738,8 @@ bool ready() {
 
 void sendStatus() {
   uint8_t done = templatesSaved * 6 + completedInTemplate;
-  if (done > 12) done = 12;
+  uint8_t totalScans = templatesWanted * 6;
+  if (done > totalScans) done = totalScans;
   String json;
   json.reserve(400);
   json += "{\"connected\":" + String(sensorOK ? "true" : "false");
@@ -693,6 +752,7 @@ void sendStatus() {
   json += ",\"capacity\":" + String(sensorCapacity);
   json += ",\"template\":" + String(activeTemplate);
   json += ",\"completed\":" + String(done);
+  json += ",\"total_scans\":" + String(totalScans);
   json += ",\"matched_slot\":" + String(matchedSlot);
   json += ",\"matched_student\":" + String(matchedStudent);
   json += ",\"confidence\":" + String(matchConfidence);
@@ -727,18 +787,28 @@ void doEnroll() {
   if (!ready()) return;
   uint16_t student;
   if (!validStudent(student)) return;
+  templatesWanted = server.hasArg("templates") ? (uint8_t)server.arg("templates").toInt() : 2;
+  if (templatesWanted != 1 && templatesWanted != 2) { server.send(400,"text/plain","Choose one or two templates."); return; }
   uint16_t slot = firstSlot(student);
-  if (sensorCapacity == 0 || slot + 1 >= sensorCapacity) {
+  if (sensorCapacity == 0 || slot >= sensorCapacity || (templatesWanted == 2 && slot + 1 >= sensorCapacity)) {
     server.send(400,"text/plain","Sensor capacity unavailable or student slots out of range."); return;
   }
-  // No automatic overwriting. Protect previously enrolled students.
+  // Never overwrite an existing primary template. The second slot is checked only when requested.
   uint8_t first = finger.loadModel(slot);
-  uint8_t second = finger.loadModel(slot + 1);
-  if (first == FINGERPRINT_OK || second == FINGERPRINT_OK) {
-    server.send(409,"text/plain","At least one slot is occupied. Use Delete for this student before enrolling again."); return;
+  if (first == FINGERPRINT_OK) {
+    server.send(409,"text/plain","Primary template already exists. Delete this student's templates before re-enrolling."); return;
   }
-  if (first != 0x0C || second != 0x0C) {
-    server.send(503,"text/plain","Cannot verify both empty slots (communication or sensor error). Check sensor before enrolling."); return;
+  if (first != 0x0C) {
+    server.send(503,"text/plain","Cannot verify primary slot is empty. Check sensor communication."); return;
+  }
+  if (templatesWanted == 2) {
+    uint8_t second = finger.loadModel(slot + 1);
+    if (second == FINGERPRINT_OK) {
+      server.send(409,"text/plain","Second template slot is already occupied. Delete this student's templates before enrolling two templates."); return;
+    }
+    if (second != 0x0C) {
+      server.send(503,"text/plain","Cannot verify second slot is empty. Check sensor communication."); return;
+    }
   }
   activeStudent = student;
   templatesSaved = 0;
@@ -748,13 +818,13 @@ void doEnroll() {
   searchMs = 0;
   setRing(FINGERPRINT_LED_PURPLE);
   startNativeEnroll(1);
-  server.send(200,"text/plain","AutoEnroll started: 6 + 6 scans.");
+  server.send(200,"text/plain",templatesWanted == 1 ? "AutoEnroll started: 6 scans, one template." : "AutoEnroll started: 6 + 6 scans.");
 }
 
 void startIdentifyCommand() {
   setRing(FINGERPRINT_LED_BLUE);
-  uint16_t slotsToSearch = 600;
-  if (sensorCapacity != 0 && sensorCapacity <= 601) slotsToSearch = sensorCapacity - 1;
+  uint16_t slotsToSearch = 1500;
+  if (sensorCapacity != 0 && sensorCapacity <= 1501) slotsToSearch = sensorCapacity - 1;
   const uint8_t params[] = {
     MATCH_SECURITY_LEVEL,
     0, 1, (uint8_t)(slotsToSearch >> 8), (uint8_t)slotsToSearch,
@@ -911,14 +981,18 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
       if (id != expected) { failOperation(0xFE,"AutoEnroll (wrong returned storage ID)"); return; }
       completedInTemplate = 6;
       templatesSaved++;
+      completedInTemplate = 0; // Saved captures are counted by templatesSaved.
       state = ST_WAIT_LIFT;
       stateStart = millis();
       recount();
-      if (activeTemplate == 1) {
+      if (activeTemplate == 1 && templatesWanted == 2) {
         say("Template 1 SAVED in slot " + String(id) + ". REMOVE finger to begin template 2.");
       } else {
         appendLog(3, activeStudent, id, 0, 0);
-        finish("SUCCESS: Student " + String(activeStudent) + " registered in slots " + String(firstSlot(activeStudent)) + " and " + String(id) + ".", "ok");
+        String detail = templatesWanted == 1
+          ? "SUCCESS: Student " + String(activeStudent) + " registered with one template in slot " + String(id) + "."
+          : "SUCCESS: Student " + String(activeStudent) + " registered in slots " + String(firstSlot(activeStudent)) + " and " + String(id) + ".";
+        finish(detail, "ok");
         playSound(3);
       }
     }
@@ -955,7 +1029,7 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
     searchMs = millis() - (firstCaptureAt ? firstCaptureAt : stateStart);
     matchedSlot = id;
     matchConfidence = score;
-    if (id >= 1 && id <= 600) {
+    if (id >= 1 && id <= 1500) {
       matchedStudent = studentFromSlot(id);
       lastResultKind = 1;
       if (rapidMode) rapidMatches++;
@@ -1074,7 +1148,7 @@ void processState() {
       if (millis() - stateStart > 6500UL && (millis() - stateStart < 6700UL))
         say("Please lift your finger before the next student scans.");
     }
-  } else if (state == ST_WAIT_LIFT && activeTemplate == 1) {
+  } else if (state == ST_WAIT_LIFT && activeTemplate == 1 && templatesWanted == 2) {
     if (millis() - lastPoll < 160) return;
     lastPoll = millis();
     uint8_t p = finger.getImage();
