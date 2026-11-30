@@ -173,7 +173,9 @@ void updateDeviceUI(){
       tft.setTextSize(2);tft.setCursor(12,42);
       tft.print(tftResultSuccess?"SUCCESS":"FAILED");
       tft.setTextSize(1);tft.setCursor(12,70);
-      tft.print(matchStudentName(tftEnrollStudent).substring(0,22));
+      String resultName=matchStudentName(tftEnrollStudent);
+      if(isAsciiName(resultName)) tft.print(resultName.substring(0,22));
+      else tft.print("STUDENT " + String(tftEnrollStudent));
       tft.setCursor(12,86);
       tft.print(tftResultMessage.substring(0,24));
       unlockSD();return;
@@ -183,7 +185,9 @@ void updateDeviceUI(){
     String nm = matchStudentName(tftEnrollStudent);
     String adm = matchStudentAdmission(tftEnrollStudent);
     tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
-    tft.setTextSize(1);tft.setCursor(8,23);tft.print(nm.substring(0,24));
+    tft.setTextSize(1);tft.setCursor(8,23);
+    if(isAsciiName(nm)) tft.print(nm.substring(0,24));
+    else tft.print("STUDENT " + String(tftEnrollStudent));
     tft.setTextColor(ST77XX_CYAN,ST77XX_BLACK);
     tft.setCursor(8,35);tft.print("INDEX: ");tft.print(adm.substring(0,16));
     tft.fillRoundRect(5,50,tft.width()-10,70,5,ST77XX_BLUE);
@@ -1032,8 +1036,8 @@ void doDelete() {
   uint8_t firstDelete = finger.deleteModel(primaryId);
   uint8_t secondDelete = finger.deleteModel(secondaryId);
   recount();
-  const bool firstOK = firstDelete == FINGERPRINT_OK || firstDelete == 0x10 || firstDelete == 0x22;
-  const bool secondOK = secondDelete == FINGERPRINT_OK || secondDelete == 0x10 || secondDelete == 0x22;
+  const bool firstOK = firstDelete == FINGERPRINT_OK || firstDelete == 0x22;
+  const bool secondOK = secondDelete == FINGERPRINT_OK || secondDelete == 0x22;
   if (firstOK && secondOK) {
     finish("Student " + String(student) + ": primary and secondary slots checked/deleted.", "ok");
     server.send(200,"text/plain","Both logical slots checked/deleted.");
