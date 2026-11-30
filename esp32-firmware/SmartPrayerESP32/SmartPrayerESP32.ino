@@ -71,6 +71,7 @@ uint32_t lastDisplay=0;
 unsigned long lastCloudSync=0;
 DynamicJsonDocument configDoc(196608);
 int nextSeq=0;
+uint16_t studentFromSlot(uint16_t logicalSlot);
 String recordAttendance(uint16_t slot,uint16_t confidence);
 void initHardware();
 void updateDeviceUI();
@@ -438,6 +439,7 @@ uint8_t activeTemplate = 1;   // 1 or 2
 uint8_t completedInTemplate = 0; // 0..6, counted from sensor step replies
 uint8_t templatesSaved = 0;
 uint8_t templatesWanted = 1; // Secondary template is optional.
+bool enrollSecondaryOnly = false;
 int matchedSlot = -1;
 int matchedStudent = -1;
 uint16_t matchConfidence = 0;
@@ -878,29 +880,40 @@ void doEnroll() {
   uint16_t student;
   if (!validStudent(student)) return;
   templatesWanted = secondaryFingerEnabled ? 2 : 1;
+  enrollSecondaryOnly = false;
   const uint16_t primaryId = logicalToSensorId(firstSlot(student));
   const uint16_t secondaryId = logicalToSensorId(secondSlot(student));
   if (sensorCapacity == 0 || primaryId >= sensorCapacity ||
       (templatesWanted == 2 && secondaryId >= sensorCapacity)) {
     server.send(400,"text/plain","The sensor does not report enough storage capacity for the selected slot(s)."); return;
   }
-  // R503Pro reports 0x22 for an empty template. 0x0C is a read/invalid-template
-  // error and must not be treated as proof that a slot is empty.
+  // 0x22 is the R503Pro's documented empty-template response. Other errors
+  // are treated as unknown/unsafe; no occupied or unreadable slot is overwritten.
   uint8_t first = finger.loadModel(primaryId);
   if (first == FINGERPRINT_OK) {
-    server.send(409,"text/plain","Primary fingerprint slot is occupied. Delete it explicitly before re-registering."); return;
-  }
-  if (first != 0x22) {
-    server.send(503,"text/plain","Cannot confirm primary slot is empty (sensor code "+String(first,HEX)+"). No registration started."); return;
-  }
-  if (templatesWanted == 2) {
+    if (templatesWanted != 2) {
+      server.send(409,"text/plain","Primary fingerprint already exists. Enable secondary fingerprint to register the other finger, or delete both slots first."); return;
+    }
     uint8_t second = finger.loadModel(secondaryId);
     if (second == FINGERPRINT_OK) {
-      server.send(409,"text/plain","Secondary fingerprint slot is occupied. Delete it explicitly before enrolling two fingers."); return;
+      server.send(409,"text/plain","Both fingerprint slots are already occupied."); return;
     }
     if (second != 0x22) {
       server.send(503,"text/plain","Cannot confirm secondary slot is empty (sensor code "+String(second,HEX)+"). No registration started."); return;
     }
+    enrollSecondaryOnly = true;
+  } else if (first == 0x22) {
+    if (templatesWanted == 2) {
+      uint8_t second = finger.loadModel(secondaryId);
+      if (second == FINGERPRINT_OK) {
+        server.send(409,"text/plain","Secondary slot is occupied while primary is empty. Resolve this incomplete registration before continuing."); return;
+      }
+      if (second != 0x22) {
+        server.send(503,"text/plain","Cannot confirm secondary slot is empty (sensor code "+String(second,HEX)+"). No registration started."); return;
+      }
+    }
+  } else {
+    server.send(503,"text/plain","Cannot confirm primary slot is empty (sensor code "+String(first,HEX)+"). No registration started."); return;
   }
   activeStudent = student;
   tftEnrollStudent = student;
@@ -908,14 +921,14 @@ void doEnroll() {
   tftEnrollTemplate = 1;
   tftEnrollProgress = 0;
   tftEnrollStage = 1;
-  templatesSaved = 0;
+  templatesSaved = enrollSecondaryOnly ? 1 : 0;
   lastResultKind = 0;
   matchedSlot = matchedStudent = -1;
   matchConfidence = 0;
   searchMs = 0;
   setRing(FINGERPRINT_LED_PURPLE);
-  startNativeEnroll(1);
-  server.send(200,"text/plain",templatesWanted == 1 ? "AutoEnroll started: 6 scans, one template." : "AutoEnroll started: 6 + 6 scans.");
+  startNativeEnroll(enrollSecondaryOnly ? 2 : 1);
+  server.send(200,"text/plain",enrollSecondaryOnly ? "Primary already exists. Registering the different secondary finger: 6 scans." : (templatesWanted == 1 ? "AutoEnroll started: 6 scans, one template." : "AutoEnroll started: 6 + 6 scans."));
 }
 
 void startIdentifyCommand() {
