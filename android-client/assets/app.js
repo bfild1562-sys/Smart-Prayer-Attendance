@@ -180,6 +180,13 @@ function settings(){
    :'<div class="warnbox">Only the administrator can connect Google Drive or create encrypted backups.</div>';
  layout('settings','Local storage, encrypted backup and device configuration.',
  '<div class="card"><h2>Application</h2><div class="list-item row between"><div><strong>Android attendance app v4.2.0</strong><br><small>Package: '+esc(signing.package||'lk.skilltech.prayer')+'</small></div><span class="pill ok">Local database</span></div><div class="list-item"><strong>Students</strong><br><small>'+people.length+' stored in this phone\'s SQLite database</small></div><div class="list-item"><strong>Android signing SHA-1</strong><br><small style="overflow-wrap:anywhere">'+esc(signing.sha1||'Unavailable')+'</small></div><div class="buttons" style="margin-top:12px">'+button('Export students','export',{style:'secondary'})+button('Sign out','logout',{style:'subtle'})+'</div></div>'+
+
+ '<div class="card"><h2>ESP32 local fingerprint device</h2><p>Connect this phone to <strong>SmartPrayer-Device</strong> Wi-Fi first. This device works locally and does not use Railway.</p>'+
+ '<form id="device-connect-form"><div class="form-grid">'+field('Device administrator username','username','admin','text','required autocomplete="username"')+field('Device administrator password','password','','password','required autocomplete="current-password"')+'</div><button class="btn wide" type="submit">Connect and synchronize device clock</button></form>'+
+ '<div class="footer-note">The Wi-Fi password is not the administrator password. Find the administrator password in Arduino IDE Serial Monitor at 115200 baud after the ESP32 starts. It is generated once and saved on the ESP32.</div>'+
+ '<div class="buttons" style="margin-top:12px">'+button('Check sensor status','device-status',{style:'secondary'})+button('Import saved attendance','device-import')+'</div>'+
+ '<label class="field" style="margin-top:12px"><input id="device-secondary" type="checkbox"> Enable optional second (different) finger slot for each student</label>'+
+ '<div class="footer-note">Imports are duplicate-safe. Existing manual attendance is never overwritten. Fingerprint templates stay inside the R503Pro sensor.</div></div>'+
  '<div class="card"><h2>Phone Google Drive backup</h2><p>This backs up the records stored on THIS phone to the Google account selected during authorization. It is separate from institution-server synchronization.</p>'+
  '<div class="list-item"><strong>Last test upload:</strong><br><small>'+testTime+'</small></div>'+
  '<div class="list-item"><strong>Last encrypted backup:</strong><br><small>'+backupTime+'</small>'+backupName+'</div>'+
@@ -191,6 +198,8 @@ function settings(){
 }
 function go(name){try{switch(name){case'dashboard':dashboard();break;case'students':students();break;case'mark':markPage();break;case'schedule':schedulePage();break;case'events':editEvent=null;eventPage();break;case'reports':reports();break;case'staff':if(auth.admin)staffPage();else dashboard();break;case'cloud':cloudPage();break;case'settings':settings();break;default:dashboard();}}catch(err){showToast(err.message);}}
 document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b){let action=b.dataset.act,id=b.dataset.id;try{
+ if(action==='device-status'){let s=api('deviceStatus');showToast('ESP32 '+(s.connected?'sensor ready':'sensor unavailable')+' · '+s.stored+'/'+s.capacity+' templates');return;}
+ if(action==='device-import'){if(!confirm('Import the ESP32 SD attendance journal? Existing attendance records will not be overwritten.'))return;let r=api('deviceImport');showToast('Import complete: '+r.attendance_marked+' marked, '+r.duplicates+' duplicates, '+r.unmapped+' unmapped, '+r.no_session_or_outside_window+' outside/no session, '+r.clock_not_set+' without clock.');return;}
  if(['dashboard','students','mark','schedule','events','reports','staff','cloud','settings'].includes(action)){go(action);return;}
  switch(action){
  case 'login-page':access('login');break;case'signup-page':access('signup');break;
@@ -211,8 +220,8 @@ document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b)
    if(!auth.admin)throw Error('Administrator access required.');
    const student=people.find(p=>p.id===id);
    if(!student||!student.fingerprint_number)throw Error('Save this student and assign a fingerprint number first.');
-   api('fingerprintOpen',{number:Number(student.fingerprint_number)});
-   showToast('Opening fingerprint console for '+student.name+'. Make sure the phone is connected to the ESP32 Wi-Fi.');
+   api('deviceEnroll',{number:Number(student.fingerprint_number)});
+   showToast('Fingerprint enrollment started for '+student.name+'. Follow the six-sample prompts on the sensor/TFT.');
    break;
  }
  case 'attendance-export':api('attendanceExport',{from:reportMonth+'-01',to:(()=>{let [y,m]=reportMonth.split('-').map(Number);return reportMonth+'-'+pad(new Date(y,m,0).getDate());})()});showToast('Choose a destination for the attendance CSV.');break;
@@ -224,11 +233,13 @@ document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b)
  case 'invite-revoke':if(confirm('Revoke this invitation?')){api('inviteRevoke',{id});staffPage();}break;
  case 'staff-toggle':{let found=api('staffList').find(s=>s.id===id);if(found&&confirm(`${found.approved?'Disable':'Enable'} ${found.username}?`)){api('staffAccess',{id,active:!found.approved});staffPage();}break;}
  } }catch(err){showToast(err.message);}return;}
+ if(e.target&&e.target.id==='device-secondary'&&e.target.type==='checkbox'){try{api('deviceSecondary',{enabled:e.target.checked});showToast('Second fingerprint slot '+(e.target.checked?'enabled':'disabled')+'.');}catch(err){e.target.checked=!e.target.checked;showToast(err.message);}return;}
  const shift=e.target.closest('[data-shift],[data-shift-custom]');if(shift){let form=shift.closest('form');if(!form)return;let amt=shift.hasAttribute('data-shift-custom')?Number(form.elements.namedItem('shift_minutes').value):Number(shift.dataset.shift);if(!Number.isInteger(amt)||amt>120||amt< -120||amt===0){showToast('Enter a non-zero shift between -120 and 120 minutes.');return;}let inputNames=['opens','deadline','ends'];let fields=inputNames.map(n=>form.elements.namedItem(n));if(fields.some(x=>!x.value)){showToast('First enter all three times.');return;}fields.forEach(x=>x.value=toHHMM(toMin(x.value)+amt));showToast(`${amt>0?'+':''}${amt} minutes previewed. Press Save to keep it.`);}
 });
 document.addEventListener('submit',e=>{e.preventDefault();let form=e.target,d=Object.fromEntries(new FormData(form));try{switch(form.id){
  case 'login':api('login',{...d,remember:d.remember==='on'});lastInvite='';refreshData();dashboard();break;
  case 'signup':if(d.password!==d.confirm)throw Error('Passwords do not match.');let r=api('signup',d);access('login');showToast(r);break;
+ case 'device-connect-form':if(!auth.admin)throw Error('Administrator access required.');{let s=api('deviceConnect',{username:d.username,password:d.password});form.elements.namedItem('password').value='';document.querySelector('#device-secondary').checked=!!s.secondary_enabled;showToast('ESP32 connected. Sensor '+(s.connected?'ready':'not detected')+'; templates '+s.stored+'/'+s.capacity+'. '+s.clock_message);}break;
  case 'central-login-form':centralFeedback='';api('centralLogin',d);form.elements.namedItem('password').value='';showToast('Contacting institution server…');break;
  case 'device-create-form':api('centralCreateDevice',d);showToast('Creating secure ESP32 device credential…');break;
  case 'central-register-form':centralFeedback='';api('centralRegister',d);form.elements.namedItem('password').value='';showToast('Registering with invitation…');break;
