@@ -12,6 +12,8 @@ import java.util.UUID;
 import org.json.*;
 
 final class StaffAccounts {
+    private static final String SHARED_SALT="U01BUlRQUkFZRVItTE9DQUw=";
+    private static final String SHARED_DIGEST="RXSPr0J06BLB7Zr3T/nOwbI22/FikLHVeP1rJO/tkBE=";
     private final SQLiteDatabase db;
     private final SharedPreferences prefs;
     private volatile String current="";
@@ -28,6 +30,8 @@ final class StaffAccounts {
     }
     StaffAccounts(SQLiteDatabase db,SharedPreferences prefs){
         this.db=db;this.prefs=prefs;
+        // Every staff member has equal local access and the shared institution password.
+        db.execSQL("UPDATE staff SET salt=?,digest=?,admin=1,approved=1",new Object[]{SHARED_SALT,SHARED_DIGEST});
         String saved=prefs.getString("rememberStaff","");
         try(Cursor c=db.rawQuery("SELECT id FROM staff WHERE id=? AND approved=1 AND archived=0",new String[]{saved})){
             if(c.moveToFirst())current=c.getString(0);
@@ -58,46 +62,28 @@ final class StaffAccounts {
     }
     String signup(JSONObject d)throws Exception{
         String name=d.getString("username").trim();
-        if(name.length()<1||name.length()>60||name.matches(".*[\\p{Cntrl}].*"))throw new IllegalArgumentException("Enter a username of 1–60 characters.");
+        if(name.length()<1||name.length()>60||name.matches(".*[\\p{Cntrl}].*"))
+            throw new IllegalArgumentException("Enter a username of 1–60 characters.");
         String pass=d.getString("password");
         if(!pass.equals(d.getString("confirm")))throw new IllegalArgumentException("Passwords do not match.");
-        if(pass.length()<8||pass.length()>128)throw new IllegalArgumentException("Use a password of 8–128 characters.");
-        String key=UUID.randomUUID().toString();boolean bootstrap;
-        db.beginTransaction();
+        if(!matches(pass,SHARED_SALT,SHARED_DIGEST))
+            throw new IllegalArgumentException("Use the shared staff password supplied by the institution.");
+        String key=UUID.randomUUID().toString();
         try{
-            bootstrap=first();
-            if(!bootstrap){
-                String invite=d.optString("invite","").trim();
-                if(invite.isEmpty())throw new IllegalArgumentException("Ask your administrator for an invitation code.");
-                String codeHash=tokenHash(invite);long now=System.currentTimeMillis();
-                String invitationId="";
-                try(Cursor c=db.rawQuery("SELECT id FROM staff_invitations WHERE code_hash=? AND used_by IS NULL AND revoked=0 AND expires_at>?",new String[]{codeHash,String.valueOf(now)})){
-                    if(c.moveToFirst())invitationId=c.getString(0);
-                }
-                if(invitationId.isEmpty())throw new IllegalArgumentException("Invalid, expired or already used invitation code.");
-                d.put("invitationId",invitationId);
-            }
-            if(legacy()){
-                checkRetry();
-                if(!matches(pass,prefs.getString("salt",""),prefs.getString("hash","")))incorrect();
-            }
-            byte[] salt=new byte[16];new SecureRandom().nextBytes(salt);
-            try{
-                db.execSQL("INSERT INTO staff(id,username,normalized,salt,digest,admin,approved) VALUES(?,?,?,?,?,?,?)",new Object[]{key,name,name.toLowerCase(Locale.ROOT),enc(salt),enc(MainActivity.hash(pass,salt)),bootstrap?1:0,1});
-                if(!bootstrap)db.execSQL("UPDATE staff_invitations SET used_by=? WHERE id=? AND used_by IS NULL",new Object[]{key,d.getString("invitationId")});
-            }catch(android.database.sqlite.SQLiteConstraintException e){throw new IllegalArgumentException("That username is already registered.");}
-            db.setTransactionSuccessful();
-        }finally{db.endTransaction();}
-        if(bootstrap){prefs.edit().remove("hash").remove("salt").remove("retry").remove("fails").commit();return "Staff account created. Log in to continue.";}
-        return "Staff account created. Log in to continue.";
+            db.execSQL("INSERT INTO staff(id,username,normalized,salt,digest,admin,approved) VALUES(?,?,?,?,?,?,?)",
+                new Object[]{key,name,name.toLowerCase(Locale.ROOT),SHARED_SALT,SHARED_DIGEST,1,1});
+        }catch(android.database.sqlite.SQLiteConstraintException e){
+            throw new IllegalArgumentException("That username is already registered.");
+        }
+        return "Staff account created. Log in with the shared staff password.";
     }
     void login(JSONObject d)throws Exception{
         checkRetry();
         String pass=d.getString("password");
-        if(pass.length()>128)incorrect();
-        try(Cursor c=db.rawQuery("SELECT id,salt,digest,approved FROM staff WHERE normalized=? AND archived=0",new String[]{d.getString("username").trim().toLowerCase(Locale.ROOT)})){
-            if(!c.moveToFirst()||!matches(pass,c.getString(1),c.getString(2)))incorrect();
-            if(c.getInt(3)==0)throw new IllegalArgumentException("Your staff account is waiting for approval.");
+        if(pass.length()>128 || !matches(pass,SHARED_SALT,SHARED_DIGEST))incorrect();
+        try(Cursor c=db.rawQuery("SELECT id FROM staff WHERE normalized=? AND archived=0",
+            new String[]{d.getString("username").trim().toLowerCase(Locale.ROOT)})){
+            if(!c.moveToFirst())incorrect();
             String id=c.getString(0);
             prefs.edit().remove("retry").remove("fails").putString("rememberStaff",d.optBoolean("remember")?id:"").commit();
             current=id;
