@@ -41,5 +41,15 @@ jobs:
 
       - name: Compile ESP32 firmware
         run: |
+          mkdir -p build/esp32
           arduino-cli compile --fqbn esp32:esp32:esp32 \
+            --output-dir build/esp32 \
             esp32-firmware/SmartPrayerESP32
+
+      - name: Upload compiled firmware files
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-prayer-esp32-firmware
+          path: build/esp32/*.bin
+          if-no-files-found: error
+          retention-days: 14
