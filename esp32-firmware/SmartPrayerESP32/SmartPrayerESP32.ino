@@ -86,7 +86,7 @@ String recordAttendance(uint16_t slot,uint16_t confidence){
   doc["timestamp_ms"]=unixTime ? (uint64_t)unixTime*1000ULL : 0;
   doc["uptime_ms"]=millis();
   doc["device_id"]=String((uint32_t)(ESP.getEfuseMac() & 0xFFFFFFFFULL),HEX);
-  String line; serializeJson(doc,line); line += '\\n';
+  String line; serializeJson(doc,line); line += '\n';
   if(!lockSD())return "SD BUSY";
   File file=SD.open(attendanceFile,FILE_APPEND);
   if(!file){unlockSD();return "SD WRITE ERROR";}
@@ -215,7 +215,7 @@ void initHardware(){
   if(sdOK){Serial.println("SD card: OK"); if(!SD.exists("/attendance.jsonl")){File f=SD.open("/attendance.jsonl",FILE_WRITE);if(f)f.close();}}
   else Serial.println("SD card: FAILED - check FAT32 card, CS GPIO5 and wiring");
   Wire.begin(21,22);rtcOK=rtc.begin();
-  if(rtcOK && rtc.lostPower())Serial.println("RTC battery/time lost. Connect Wi-Fi to sync NTP.");
+  if(rtcOK && rtc.lostPower())Serial.println("RTC time is not set. Set the clock from the Android app.");
 }
 HardwareSerial fpSerial(2); // UART2: GPIO16 RX, GPIO17 TX
 Adafruit_Fingerprint finger(&fpSerial);
