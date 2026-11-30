@@ -164,6 +164,13 @@ public class MainActivity extends Activity {
                 case "activity":return pack(staff.activity(),null);
                 }
                 requireUnlock();
+                if(action.equals("copyText")){
+                    String text=d.optString("text","");
+                    if(text.isEmpty()||text.length()>512)throw new IllegalArgumentException("Nothing valid to copy.");
+                    android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Smart Prayer credential",text));
+                    return pack(true,null);
+                }
                 switch(action){
                 case "list":return pack(roster(),null);
                 case "centralStatus":return pack(central.status(),null);
