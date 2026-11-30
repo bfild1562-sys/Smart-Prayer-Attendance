@@ -184,7 +184,7 @@ function settings(){
  '<div class="card"><h2>ESP32 local fingerprint device</h2><p>Connect this phone to <strong>SmartPrayer-Device</strong> Wi-Fi first. This device works locally and does not use Railway.</p>'+
  '<form id="device-connect-form"><div class="form-grid">'+field('Device administrator username','username','admin','text','required autocomplete="username"')+field('Device administrator password','password','','password','required autocomplete="current-password"')+'</div><button class="btn wide" type="submit">Connect and synchronize device clock</button></form>'+
  '<div class="footer-note">The Wi-Fi password is not the administrator password. Find the administrator password in Arduino IDE Serial Monitor at 115200 baud after the ESP32 starts. It is generated once and saved on the ESP32.</div>'+
- '<div class="buttons" style="margin-top:12px">'+button('Check sensor status','device-status',{style:'secondary'})+button('Import saved attendance','device-import')+'</div>'+
+ '<div class="buttons" style="margin-top:12px">'+button('Check sensor status','device-status',{style:'secondary'})+button('Start attendance scanning','device-scan-start')+button('Stop attendance scanning','device-scan-stop',{style:'secondary'})+button('Import saved attendance','device-import')+'</div>'+
  '<label class="field" style="margin-top:12px"><input id="device-secondary" type="checkbox"> Enable optional second (different) finger slot for each student</label>'+
  '<div class="footer-note">Imports are duplicate-safe. Existing manual attendance is never overwritten. Fingerprint templates stay inside the R503Pro sensor.</div></div>'+
  '<div class="card"><h2>Phone Google Drive backup</h2><p>This backs up the records stored on THIS phone to the Google account selected during authorization. It is separate from institution-server synchronization.</p>'+
@@ -198,7 +198,9 @@ function settings(){
 }
 function go(name){try{switch(name){case'dashboard':dashboard();break;case'students':students();break;case'mark':markPage();break;case'schedule':schedulePage();break;case'events':editEvent=null;eventPage();break;case'reports':reports();break;case'staff':if(auth.admin)staffPage();else dashboard();break;case'cloud':cloudPage();break;case'settings':settings();break;default:dashboard();}}catch(err){showToast(err.message);}}
 document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b){let action=b.dataset.act,id=b.dataset.id;try{
- if(action==='device-status'){let s=api('deviceStatus');showToast('ESP32 '+(s.connected?'sensor ready':'sensor unavailable')+' · '+s.stored+'/'+s.capacity+' templates');return;}
+ if(action==='device-status'){let s=api('deviceStatus');showToast('ESP32 '+(s.connected?'sensor ready':'sensor unavailable')+' · '+s.stored+'/'+s.capacity+' templates · scanning '+(s.rapid?'ON':'OFF')+(s.message?' · '+s.message:''));return;}
+ if(action==='device-scan-start'){api('deviceScanStart');showToast('Fingerprint attendance scanning started. Place a finger on the R503Pro.');return;}
+ if(action==='device-scan-stop'){api('deviceScanStop');showToast('Fingerprint scanning stop requested.');return;}
  if(action==='device-import'){if(!confirm('Import the ESP32 SD attendance journal? Existing attendance records will not be overwritten.'))return;let r=api('deviceImport');showToast('Import complete: '+r.attendance_marked+' marked, '+r.duplicates+' duplicates, '+r.unmapped+' unmapped, '+r.no_session_or_outside_window+' outside/no session, '+r.clock_not_set+' without clock.');return;}
  if(['dashboard','students','mark','schedule','events','reports','staff','cloud','settings'].includes(action)){go(action);return;}
  switch(action){
