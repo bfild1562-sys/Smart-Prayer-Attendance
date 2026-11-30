@@ -14,6 +14,13 @@ import android.net.Uri;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.wifi.WifiManager;
+import android.net.wifi.WifiConfiguration;
+import android.net.wifi.WifiNetworkSpecifier;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Base64;
 import android.view.View;
@@ -41,8 +48,12 @@ public class MainActivity extends Activity {
     private AttendanceStore attendance;
     private DriveConnection drive;
     private CentralSync central;
-    private volatile String localDeviceUsername="";
-    private volatile String localDevicePassword="";
+    private volatile String localDeviceUsername="admin";
+    private volatile String localDevicePassword="79159746";
+    private volatile Network deviceNetwork;
+    private ConnectivityManager.NetworkCallback deviceNetworkCallback;
+    private static final String DEVICE_SSID="SmartPrayer-Device";
+    private static final String DEVICE_WIFI_PASSWORD="PrayerDevice26";
     private String exportFrom="",exportTo="";
     private boolean choosingDocument;
     private volatile boolean restoreInProgress;
@@ -242,7 +253,11 @@ public class MainActivity extends Activity {
                     return pack(true,null);
                 case "deviceConnect":
                     staff.requireAdminAccess();
-                    return pack(connectLocalDevice(d.getString("username"),d.getString("password")),null);
+                    return pack(connectLocalDevice("admin","79159746"),null);
+                case "deviceConnectAuto":
+                    staff.requireAdminAccess();
+                    startLocalDeviceConnection();
+                    return pack("Wi-Fi connection requested. Approve Android connection prompt if shown.",null);
                 case "deviceStatus":
                     staff.requireAdminAccess();
                     return pack(new JSONObject(deviceRequest("GET","/status",null,false)),null);
@@ -260,6 +275,17 @@ public class MainActivity extends Activity {
                         if(!fp.moveToFirst())throw new IllegalArgumentException("No active student is assigned fingerprint number "+fingerprintNumber+".");
                     }
                     return pack(deviceRequest("POST","/enroll","student="+fingerprintNumber,true),null);
+                case "deviceEnrollByAdmission":
+                    staff.requireAdminAccess();
+                    String admission=d.getString("admission").trim();
+                    int enrollNumber=studentFingerprintNumber(admission);
+                    boolean second=d.optBoolean("secondary",false);
+                    deviceRequest("POST","/settings/secondary","enabled="+(second?"1":"0"),true);
+                    return pack(deviceRequest("POST","/enroll","student="+enrollNumber,true),null);
+                case "deviceDelete":
+                    staff.requireAdminAccess();
+                    int deleteNumber=studentFingerprintNumber(d.getString("admission").trim());
+                    return pack(deviceRequest("POST","/delete","student="+deleteNumber,true),null);
                 case "deviceSecondary":
                     staff.requireAdminAccess();
                     return pack(deviceRequest("POST","/settings/secondary","enabled="+(d.optBoolean("enabled")?"1":"0"),true),null);
@@ -289,6 +315,11 @@ public class MainActivity extends Activity {
         URL url=new URL("http://192.168.4.1"+path);
         ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
         if(cm==null)throw new IOException("Android network service is unavailable.");
+        Network preferred=deviceNetwork;
+        if(preferred!=null){
+            java.net.URLConnection connection=preferred.openConnection(url);
+            if(connection instanceof HttpURLConnection)return (HttpURLConnection)connection;
+        }
         for(Network network:cm.getAllNetworks()){
             NetworkCapabilities caps=cm.getNetworkCapabilities(network);
             if(caps!=null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){
@@ -296,7 +327,7 @@ public class MainActivity extends Activity {
                 if(connection instanceof HttpURLConnection)return (HttpURLConnection)connection;
             }
         }
-        throw new IOException("No Wi-Fi network is connected. Join SmartPrayer-Device and choose to stay connected even though it has no internet.");
+        throw new IOException("ESP32 Wi-Fi is not connected. Tap Connect to ESP32 and approve the Android connection prompt.");
     }
 
     private String deviceRequest(String method,String path,String body,boolean authenticated) throws Exception {
@@ -326,6 +357,78 @@ public class MainActivity extends Activity {
             return out.toString().trim();
         }finally{c.disconnect();}
     }
+    private int studentFingerprintNumber(String admission) throws Exception {
+        if(admission==null||admission.trim().isEmpty())throw new IllegalArgumentException("Enter the student index/admission number.");
+        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT fingerprint_number FROM students WHERE admission=? AND active=1",new String[]{admission.trim()})){
+            if(!c.moveToFirst())throw new IllegalArgumentException("No active student has index number "+admission+".");
+            if(c.isNull(0))throw new IllegalArgumentException("This student has no fingerprint slot assigned. Save the student record first.");
+            int n=c.getInt(0);
+            if(n<1||n>750)throw new IllegalArgumentException("Invalid fingerprint slot assigned to this student.");
+            return n;
+        }
+    }
+
+    private void notifyDeviceConnection(String message,boolean success){
+        runOnUiThread(()->{if(web!=null&&!isDestroyed())web.evaluateJavascript("window.onDeviceConnected && window.onDeviceConnected("+JSONObject.quote(message)+","+success+")",null);});
+    }
+
+    private void finishAutomaticDeviceConnection(Network network){
+        deviceNetwork=network;
+        new Thread(()->{
+            try{
+                JSONObject auth=new JSONObject(deviceRequest("GET","/student-lookup?student_id=1",null,true));
+                if(!auth.optBoolean("ok"))throw new IllegalStateException("ESP32 rejected the built-in device login.");
+                String clockMessage="Device clock synchronized";
+                try{deviceRequest("POST","/time","unix="+(System.currentTimeMillis()/1000L),true);}
+                catch(Exception ex){clockMessage="Connected; clock sync unavailable: "+ex.getMessage();}
+                JSONObject status=new JSONObject(deviceRequest("GET","/status",null,false));
+                status.put("clock_message",clockMessage);
+                notifyDeviceConnection(status.toString(),true);
+            }catch(Exception ex){deviceNetwork=null;notifyDeviceConnection(ex.getMessage()==null?"ESP32 connection failed.":ex.getMessage(),false);}
+        }).start();
+    }
+
+    private void startLocalDeviceConnection(){
+        localDeviceUsername="admin";localDevicePassword="79159746";
+        ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+        if(cm==null){notifyDeviceConnection("Android network service is unavailable.",false);return;}
+        if(Build.VERSION.SDK_INT>=29){
+            if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.NEARBY_WIFI_DEVICES},7101);return;}
+            if(Build.VERSION.SDK_INT<33 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION},7101);return;}
+            try{if(deviceNetworkCallback!=null)cm.unregisterNetworkCallback(deviceNetworkCallback);}catch(Exception ignored){}
+            WifiNetworkSpecifier specifier=new WifiNetworkSpecifier.Builder().setSsid(DEVICE_SSID).setWpa2Passphrase(DEVICE_WIFI_PASSWORD).build();
+            NetworkRequest request=new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).setNetworkSpecifier(specifier).build();
+            deviceNetworkCallback=new ConnectivityManager.NetworkCallback(){
+                @Override public void onAvailable(Network network){finishAutomaticDeviceConnection(network);}
+                @Override public void onLost(Network network){if(deviceNetwork==network)deviceNetwork=null;}
+                @Override public void onUnavailable(){notifyDeviceConnection("Android could not connect to SmartPrayer-Device.",false);}
+            };
+            try{cm.requestNetwork(request,deviceNetworkCallback,30000);}catch(Exception e){notifyDeviceConnection(e.getMessage(),false);}
+        }else{
+            if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION},7101);return;}
+            try{
+                WifiManager wm=(WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);
+                if(wm==null)throw new IllegalStateException("Wi-Fi service unavailable.");
+                WifiConfiguration config=new WifiConfiguration();
+                config.SSID="\""+DEVICE_SSID+"\"";config.preSharedKey="\""+DEVICE_WIFI_PASSWORD+"\"";
+                config.allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_PSK);
+                int id=wm.addNetwork(config);
+                if(id<0){for(WifiConfiguration existing:wm.getConfiguredNetworks()){if(existing!=null&&config.SSID.equals(existing.SSID)){id=existing.networkId;break;}}}
+                if(id<0)throw new IllegalStateException("Android could not add the ESP32 Wi-Fi network.");
+                wm.disconnect();wm.enableNetwork(id,true);wm.reconnect();
+                new android.os.Handler(getMainLooper()).postDelayed(()->{
+                    for(Network n:cm.getAllNetworks()){NetworkCapabilities caps=cm.getNetworkCapabilities(n);if(caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){finishAutomaticDeviceConnection(n);return;}}
+                    notifyDeviceConnection("Waiting for Android to join SmartPrayer-Device. Check that Wi-Fi is enabled.",false);
+                },5000);
+            }catch(Exception e){notifyDeviceConnection(e.getMessage(),false);}
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults);
+        if(requestCode==7101){if(grantResults.length>0&&grantResults[0]==PackageManager.PERMISSION_GRANTED)startLocalDeviceConnection();else notifyDeviceConnection("Permission is required for Android to connect to the ESP32 Wi-Fi.",false);}
+    }
+
     private JSONObject connectLocalDevice(String username,String password) throws Exception {
         String oldUser=localDeviceUsername,oldPass=localDevicePassword;
         localDeviceUsername=username.trim();localDevicePassword=password;
