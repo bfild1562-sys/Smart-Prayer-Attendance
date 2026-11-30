@@ -759,20 +759,36 @@ void doDelete() {
   if (!validStudent(student)) return;
   const uint16_t primaryId = logicalToSensorId(firstSlot(student));
   const uint16_t secondaryId = logicalToSensorId(secondSlot(student));
-  uint8_t firstDelete = finger.deleteModel(primaryId);
-  uint8_t secondDelete = finger.deleteModel(secondaryId);
-  recount();
-  const bool firstOK = firstDelete == FINGERPRINT_OK || firstDelete == 0x22;
-  const bool secondOK = secondDelete == FINGERPRINT_OK || secondDelete == 0x22;
-  if (firstOK && secondOK) {
-    finish("Student " + String(student) + ": primary and secondary slots checked/deleted.", "ok");
-    server.send(200,"text/plain","Both logical slots checked/deleted.");
-  } else {
-    finish("Delete incomplete: primary code " + String(firstDelete,HEX) + ", secondary code " + String(secondDelete,HEX) + ".", "error");
-    server.send(500,"text/plain",statusText);
+  bool primaryOccupied=false, secondaryOccupied=false;
+  uint8_t primaryCode=0, secondaryCode=0;
+  // Inspect both slots before deleting either one.
+  if(!readTemplateOccupied(primaryId,primaryOccupied,primaryCode) ||
+     !readTemplateOccupied(secondaryId,secondaryOccupied,secondaryCode)){
+    const uint8_t code = primaryCode ? primaryCode : secondaryCode;
+    server.send(503,"text/plain","Cannot safely inspect both fingerprint slots (sensor code 0x"+String(code,HEX)+"). Nothing was deleted."); return;
   }
+  uint8_t firstDelete=0x22, secondDelete=0x22;
+  if(primaryOccupied) firstDelete=finger.deleteModel(primaryId);
+  if(secondaryOccupied) secondDelete=finger.deleteModel(secondaryId);
+  const bool firstOK=!primaryOccupied || firstDelete==FINGERPRINT_OK;
+  const bool secondOK=!secondaryOccupied || secondDelete==FINGERPRINT_OK;
+  if(!firstOK || !secondOK){
+    recount();
+    finish("Delete incomplete: primary code "+String(firstDelete,HEX)+", secondary code "+String(secondDelete,HEX)+".","error");
+    server.send(500,"text/plain",statusText); return;
+  }
+  bool primaryRemains=false,secondaryRemains=false;
+  uint8_t verifyPrimary=0,verifySecondary=0;
+  if(!readTemplateOccupied(primaryId,primaryRemains,verifyPrimary) ||
+     !readTemplateOccupied(secondaryId,secondaryRemains,verifySecondary) ||
+     primaryRemains || secondaryRemains){
+    recount();
+    server.send(500,"text/plain","Deletion verification failed. Check the sensor before re-enrolling."); return;
+  }
+  recount();
+  finish("Student "+String(student)+": fingerprint slots verified empty.","ok");
+  server.send(200,"application/json",R"json({"ok":true,"deleted":true})json");
 }
-
 void doCancel() {
   if (state == ST_ENROLL_ACTIVE || state == ST_IDENTIFY_ACTIVE) {
     rapidMode = false;
@@ -1095,15 +1111,11 @@ void setup() {
   WiFi.setTxPower(WIFI_POWER_8_5dBm);
   WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0));
   WiFi.softAP(AP_SSID,AP_PASS,6,false,2);
-  adminUsername=devicePrefs.getString("admin_user","admin");
-  adminPassword=devicePrefs.getString("admin_pass","");
-  if(adminPassword.isEmpty()){
-    char generated[9];snprintf(generated,sizeof(generated),"%08lu",(unsigned long)(esp_random()%100000000UL));
-    adminPassword=generated;
-    devicePrefs.putString("admin_pass",adminPassword);
-    devicePrefs.putString("admin_user","admin");
-    adminUsername="admin";
-  }
+  // Fixed local device credentials requested for the staff APK.
+  adminUsername="admin";
+  adminPassword="79159746";
+  devicePrefs.putString("admin_user",adminUsername);
+  devicePrefs.putString("admin_pass",adminPassword);
   Serial.println("LOCAL DEVICE WI-FI READY");
   Serial.print("Wi-Fi name: ");Serial.println(AP_SSID);
   Serial.print("Wi-Fi password: ");Serial.println(AP_PASS);
