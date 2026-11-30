@@ -52,7 +52,7 @@ public class MainActivity extends Activity {
     private static final int EXPORT=100, IMPORT=101, EXPORT_ATTENDANCE=102, RESTORE_BACKUP=103, REPAIR=104;
 
     static final class Store extends SQLiteOpenHelper {
-        Store(Context c){super(c,"students.sqlite",null,6);}
+        Store(Context c){super(c,"students.sqlite",null,7);}
         public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE students(id TEXT PRIMARY KEY, admission TEXT COLLATE NOCASE UNIQUE NOT NULL, name TEXT NOT NULL, group_name TEXT NOT NULL, enrolled TEXT NOT NULL, active INTEGER NOT NULL)");
             StaffAccounts.schema(db);
@@ -62,13 +62,25 @@ public class MainActivity extends Activity {
             db.execSQL("ALTER TABLE students ADD COLUMN fingerprint_number INTEGER");
             db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_students_fp_num ON students(fingerprint_number) WHERE fingerprint_number IS NOT NULL");
         }
+        private boolean hasColumn(SQLiteDatabase db,String table,String column){
+            try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){
+                while(c.moveToNext())if(column.equals(c.getString(c.getColumnIndexOrThrow("name"))))return true;
+            }
+            return false;
+        }
         public void onUpgrade(SQLiteDatabase db,int from,int to){
-            if(from<1||from>5||to!=6)throw new IllegalStateException("Unsupported database version");
+            if(from<1||from>6||to!=7)throw new IllegalStateException("Unsupported database version");
+            // Migrations are deliberately idempotent: older releases may already
+            // have added one of these columns before a later migration failed.
             if(from==1)StaffAccounts.schema(db);
-            if(from<=2){StaffAccounts.invitationSchema(db);AttendanceStore.schema(db);}
-            if(from<=3){db.execSQL("ALTER TABLE students ADD COLUMN fingerprint_number INTEGER");db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_students_fp_num ON students(fingerprint_number) WHERE fingerprint_number IS NOT NULL");}
-            db.execSQL("ALTER TABLE staff ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
-            if(from<=5) db.execSQL("CREATE TABLE IF NOT EXISTS device_events(event_key TEXT PRIMARY KEY, device_id TEXT NOT NULL, sequence INTEGER NOT NULL, student_number INTEGER NOT NULL, slot INTEGER NOT NULL, confidence INTEGER NOT NULL, timestamp_ms INTEGER NOT NULL, raw_json TEXT NOT NULL, import_status TEXT NOT NULL DEFAULT 'PENDING', imported_at INTEGER NOT NULL)");
+            StaffAccounts.invitationSchema(db);
+            AttendanceStore.schema(db);
+            if(!hasColumn(db,"staff","archived"))
+                db.execSQL("ALTER TABLE staff ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+            if(!hasColumn(db,"students","fingerprint_number"))
+                db.execSQL("ALTER TABLE students ADD COLUMN fingerprint_number INTEGER");
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_students_fp_num ON students(fingerprint_number) WHERE fingerprint_number IS NOT NULL");
+            db.execSQL("CREATE TABLE IF NOT EXISTS device_events(event_key TEXT PRIMARY KEY, device_id TEXT NOT NULL, sequence INTEGER NOT NULL, student_number INTEGER NOT NULL, slot INTEGER NOT NULL, confidence INTEGER NOT NULL, timestamp_ms INTEGER NOT NULL, raw_json TEXT NOT NULL, import_status TEXT NOT NULL DEFAULT 'PENDING', imported_at INTEGER NOT NULL)");
         }
     }
 
