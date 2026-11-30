@@ -121,7 +121,7 @@ function fmtTime(ms){let s=Math.floor(ms/1000);const h=Math.floor(s/3600);s%=360
 async function refresh(){
  try{
   const r=await fetch('/status',{cache:'no-store'}),s=await r.json();
-  $('connection').textContent=s.connected?'Connected':'Offline';$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';
+  $('connection').textContent=s.connected?'Connected'+(s.finger_touch?' · TOUCH':' · NO TOUCH'):'Offline';$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';
   if(!settingsLoaded){$('secondaryToggle').checked=!!s.secondary_enabled;settingsLoaded=true;}
   const st=$('status');st.textContent=s.message;st.className=s.style;
   $('templateProgress').textContent='Template '+s.template+' / '+(s.total_scans/6);$('scanProgress').textContent=s.completed+' / '+s.total_scans+' captures';$('bar').style.width=(s.completed/s.total_scans*100)+'%';
