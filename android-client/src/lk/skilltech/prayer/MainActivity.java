@@ -336,7 +336,7 @@ public class MainActivity extends Activity {
     private String deviceRequest(String method,String path,String body,boolean authenticated) throws Exception {
         HttpURLConnection c=openDeviceConnection(path);
         try{
-            c.setRequestMethod(method);c.setConnectTimeout(7000);c.setReadTimeout(25000);c.setUseCaches(false);
+            c.setRequestMethod(method);c.setConnectTimeout(7000);c.setReadTimeout(path.equals("/delete-all")?60000:25000);c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
             if(authenticated){
                 if(localDeviceUsername.isEmpty()||localDevicePassword.isEmpty())throw new IllegalStateException("Connect to the ESP32 first and enter its device administrator password.");
