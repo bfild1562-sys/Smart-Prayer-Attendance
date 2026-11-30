@@ -1006,10 +1006,10 @@ void handleStudentLookup() {
   if(!adminAllowed())return;
   String value=server.arg("student_id");
   if(value.isEmpty())value=server.arg("index");
-  if(value.length()<1||value.length()>3){server.send(400,"application/json","{\\"ok\\":false,\\"error\\":\\"Enter a student fingerprint number from 1 to 750.\\"}");return;}
-  for(size_t i=0;i<value.length();i++)if(value[i]<'0'||value[i]>'9'){server.send(400,"application/json","{\\"ok\\":false,\\"error\\":\\"Student number must be numeric.\\"}");return;}
+  if(value.length()<1||value.length()>3){server.send(400,"application/json",R"json({"ok":false,"error":"Enter a student fingerprint number from 1 to 750."})json");return;}
+  for(size_t i=0;i<value.length();i++)if(value[i]<'0'||value[i]>'9'){server.send(400,"application/json",R"json({"ok":false,"error":"Student number must be numeric."})json");return;}
   int id=value.toInt();
-  if(id<1||id>750){server.send(404,"application/json","{\\"ok\\":false,\\"error\\":\\"Student number must be 1 to 750.\\"}");return;}
+  if(id<1||id>750){server.send(404,"application/json",R"json({"ok":false,"error":"Student number must be 1 to 750."})json");return;}
   StaticJsonDocument<256> doc;
   doc["ok"]=true; JsonObject item=doc.createNestedObject("student");
   item["fingerprint_number"]=id; item["admission"]=String(id);
@@ -1021,7 +1021,7 @@ bool adminAllowed(){
   const String user=server.header("X-Device-User");
   const String pass=server.header("X-Device-Password");
   if(user!=adminUsername || pass!=adminPassword){
-    server.send(401,"application/json","{\\"ok\\":false,\\"error\\":\\"Device username or password is incorrect.\\"}");
+    server.send(401,"application/json",R"json({"ok":false,"error":"Device username or password is incorrect."})json");
     return false;
   }
   return true;
@@ -1095,7 +1095,7 @@ void setup() {
   server.on("/logs",HTTP_GET,handleLogs);
   server.on("/attendance.jsonl",HTTP_GET,handleAttendanceFile);
   server.on("/api/attendance",HTTP_GET,handleAttendanceFile);
-  server.on("/time",HTTP_POST,[](){if(!adminAllowed())return;uint32_t t=(uint32_t)server.arg("unix").toInt();if(!rtcOK||t<1760000000UL){server.send(400,"text/plain","RTC unavailable or invalid Unix time.");return;}rtc.adjust(DateTime(t));server.send(200,"application/json","{\\"ok\\":true}");});
+  server.on("/time",HTTP_POST,[](){if(!adminAllowed())return;uint32_t t=(uint32_t)server.arg("unix").toInt();if(!rtcOK||t<1760000000UL){server.send(400,"text/plain","RTC unavailable or invalid Unix time.");return;}rtc.adjust(DateTime(t));server.send(200,"application/json",R"json({"ok":true})json");});
   server.on("/logs.csv",HTTP_GET,[](){if(adminAllowed())handleCsv();});
   server.on("/logs/clear",HTTP_POST,[](){if(adminAllowed())clearLogs();});
   server.on("/delete",HTTP_POST,[](){if(adminAllowed())doDelete();});
