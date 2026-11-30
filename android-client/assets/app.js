@@ -3,6 +3,8 @@
 const root=document.querySelector('#main');
 const toast=document.querySelector('#msg');
 let page='login',auth=null,people=[],schedules=[],events=[],timer=null,toastTimer=null;
+let scheduleMonitorTimer=null,scheduleMonitorBusy=false,scannerAutoManaged=false,scannerAutoKey='';
+let scannerLastCheck=0,scannerLastConnectRequest=0,scannerUiState='unknown',scannerUiDetail='Checking ESP32 connection…';
 let editStudent=null,editEvent=null,lastInvite='',reportMonth='',reportFilter='',logFrom='',logTo='',markDay='';
 let centralInvite='',centralFeedback='',newDeviceKey='';
 const PRAYERS=['Fajr','Dhuhr','Asr','Maghrib','Isha'];
@@ -52,6 +54,137 @@ function phase(s,now=clockNow()){
  return {kind:'closed',label:'FINGERPRINT WINDOW CLOSED',left:0};
 }
 function hhmmss(t){t=Math.max(0,Math.ceil(t));return `${pad(Math.floor(t/3600))}:${pad(Math.floor(t%3600/60))}:${pad(t%60)}`;}
+
+function activeFingerprintSession(now=clockNow()){
+ const day=today(),candidates=[];
+ schedules.forEach(s=>{
+  const ph=phase(s,now);
+  if(['open','late'].includes(ph.kind))
+   candidates.push({key:'prayer:'+s.prayer+':'+day,label:s.prayer,opens:s.opens,phase:ph});
+ });
+ events.forEach(ev=>{
+  if(Number(ev.active)!==1||ev.event_date!==day)return;
+  const ph=phase(ev,now);
+  if(['open','late'].includes(ph.kind))
+   candidates.push({key:'event:'+ev.id+':'+day,label:ev.title,opens:ev.opens,phase:ph});
+ });
+ candidates.sort((a,b)=>toMin(a.opens)-toMin(b.opens));
+ return candidates.length?candidates[0]:null;
+}
+function setScannerPanel(state,detail){
+ scannerUiState=state;scannerUiDetail=detail;
+ if(page!=='dashboard')return;
+ const badgeNode=document.querySelector('#fingerprint-scanner-badge');
+ const detailNode=document.querySelector('#fingerprint-scanner-detail');
+ const systemNode=document.querySelector('#device-system-status');
+ if(badgeNode){
+  badgeNode.textContent=state==='ready'?'SCANNER READY':state==='starting'?'STARTING':state==='waiting'?'WAITING':state==='error'?'NOT READY':'CHECKING';
+  badgeNode.className='pill '+(state==='ready'?'ok':state==='error'?'red':'warn');
+ }
+ if(detailNode)detailNode.textContent=detail;
+ if(systemNode){
+  systemNode.textContent=state==='ready'?'Connected · scanning ready':state==='error'?'Not ready · '+detail:state==='starting'?'Starting scanner…':'Waiting · '+detail;
+  systemNode.className='pill '+(state==='ready'?'ok':state==='error'?'red':'warn');
+ }
+}
+function requestScheduleDeviceConnection(){
+ const now=Date.now();
+ if(now-scannerLastConnectRequest<120000)return;
+ scannerLastConnectRequest=now;
+ try{
+  api('deviceConnectAuto');
+  setScannerPanel('waiting','Requesting SmartPrayer-Device Wi-Fi. Approve the Android connection prompt when it appears.');
+ }catch(err){setScannerPanel('error','Could not request ESP32 Wi-Fi: '+err.message);}
+}
+function syncAttendanceScanner(force=false){
+ if(scheduleMonitorBusy||!auth||!auth.unlocked)return;
+ const now=Date.now();
+ const session=activeFingerprintSession();
+ // Keep network/status checks infrequent; the prayer transition itself is
+ // checked on every monitor pass so a saved start time is not missed.
+ if(!session){
+  if(scannerAutoManaged){
+   scheduleMonitorBusy=true;
+   try{
+    const status=api('deviceStatus');
+    if(status.rapid){
+     api('deviceScanStop');
+     setScannerPanel('waiting','Prayer fingerprint window closed. Scanner stop requested.');
+    }else{
+     setScannerPanel(status.connected?'waiting':'error',status.connected?'Waiting for the next prayer time.':'ESP32 disconnected after the prayer window.');
+    }
+    scannerAutoManaged=false;scannerAutoKey='';
+   }catch(err){
+    setScannerPanel('error','Could not stop/check the ESP32 scanner: '+err.message);
+    // Do not loop a stop request on every 5-second pass after a network loss.
+    scannerAutoManaged=false;scannerAutoKey='';
+   }finally{scannerMonitorRelease();}
+   return;
+  }
+  if(!force&&now-scannerLastCheck<20000)return;
+  scannerLastCheck=now;scheduleMonitorBusy=true;
+  try{
+   const status=api('deviceStatus');
+   if(status.rapid)setScannerPanel('ready','Continuous fingerprint scanning is already running.');
+   else if(status.connected)setScannerPanel('waiting','ESP32 connected. Waiting for the next saved prayer or event opening time.');
+   else setScannerPanel('error','ESP32 is connected over Wi-Fi, but the R503Pro sensor is not responding.');
+  }catch(err){
+   setScannerPanel('waiting','Connecting to the ESP32 is required before the next prayer.');
+   requestScheduleDeviceConnection();
+  }finally{scannerMonitorRelease();}
+  return;
+ }
+
+ if(!force&&now-scannerLastCheck<3500)return;
+ scannerLastCheck=now;scheduleMonitorBusy=true;
+ try{
+  const status=api('deviceStatus');
+  if(!status.connected){
+   scannerAutoManaged=false;scannerAutoKey='';
+   setScannerPanel('error',session.label+' has started, but the R503Pro is not responding. Check sensor power and ESP32 status.');
+   return;
+  }
+  if(status.rapid){
+   scannerAutoManaged=true;scannerAutoKey=session.key;
+   setScannerPanel('ready',session.label+' is active. Place each student’s finger on the R503Pro. The scanner will stop when the final RED MARK window closes.');
+   return;
+  }
+  if(status.busy){
+   setScannerPanel('waiting','R503Pro is finishing another operation. The app will start attendance scanning automatically when it becomes idle.');
+   return;
+  }
+  setScannerPanel('starting',session.label+' has started. Activating the fingerprint reader…');
+  api('deviceScanStart');
+  const confirmed=api('deviceStatus');
+  if(!confirmed.connected||!confirmed.rapid)
+   throw Error(confirmed.message||'The ESP32 did not confirm that fingerprint scanning started.');
+  scannerAutoManaged=true;scannerAutoKey=session.key;
+  setScannerPanel('ready',session.label+' is active. Place each student’s finger on the R503Pro. The scanner will stop when the final RED MARK window closes.');
+ }catch(err){
+  const message=String(err.message||err);
+  if(/wifi|connect|network|192\.168\.4\.1/i.test(message)){
+   setScannerPanel('waiting',session.label+' has started, but the ESP32 Wi-Fi is not connected. Approve the Android Wi-Fi prompt.');
+   requestScheduleDeviceConnection();
+  }else if(/no templates|enroll at least one|no templates stored/i.test(message)){
+   setScannerPanel('error','ESP32 is connected, but no fingerprints are registered yet. Register student fingerprints first.');
+  }else{
+   setScannerPanel('error',session.label+' scanner could not start: '+message);
+  }
+ }finally{scannerMonitorRelease();}
+}
+function scannerMonitorRelease(){scheduleMonitorBusy=false;}
+function ensureScheduleMonitor(){
+ if(scheduleMonitorTimer)return;
+ syncAttendanceScanner(true);
+ scheduleMonitorTimer=setInterval(()=>syncAttendanceScanner(false),5000);
+}
+function stopScheduleMonitor(){
+ if(scheduleMonitorTimer){clearInterval(scheduleMonitorTimer);scheduleMonitorTimer=null;}
+ if(scannerAutoManaged){
+  try{const status=api('deviceStatus');if(status.rapid)api('deviceScanStop');}catch(e){}
+ }
+ scannerAutoManaged=false;scannerAutoKey='';scheduleMonitorBusy=false;
+}
 function dashboard(){
  refreshData();const o=api('overview');let by={};for(const n of o.counts){let k=n.session_key;(by[k]??={})[n.status]=Number(n.amount);}
  const now=clockNow();const ready=schedules.filter(s=>s.opens).map(s=>({...s,ph:phase(s,now)}));const active=ready.find(s=>['open','late'].includes(s.ph.kind));const next=active||ready.find(s=>s.ph.kind==='upcoming');
@@ -60,11 +193,13 @@ function dashboard(){
  layout('dashboard',`Today · ${formatDate(o.day)} · Asia/Colombo`,
  `<div class="card navy"><div class="row between"><span class="status-time">${active?'ACTIVE PRAYER':next?'NEXT PRAYER':'TODAY'}</span><span class="pill ${active?.ph.kind==='late'?'red':'ok'}">${esc(active?.ph.kind==='late'?'RED MARK':active?'OPEN':next?'UPCOMING':'OFFLINE READY')}</span></div>
  <h2 style="font-size:25px;margin-top:13px">${esc((next||{}).prayer||'Prayer attendance')}</h2><div id="big-count" class="countdown">${next?hhmmss(next.ph.left):'--:--:--'}</div><div id="count-label" class="status-time">${next?next.ph.label:'Set prayer times to enable countdowns'}</div><small>${next?`Start ${human(next.opens)} · Normal deadline ${human(next.deadline)} · Late ${next.late_minutes} min`:'No active or upcoming scheduled prayer'}</small></div>`+
+ `<div class="card soft"><div class="row between"><h2>Fingerprint attendance</h2><span id="fingerprint-scanner-badge" class="pill warn">CHECKING</span></div><div id="fingerprint-scanner-detail">The app checks the ESP32 and automatically starts the R503Pro at the saved prayer opening time.</div><div class="footer-note">Keep the app open and approve the Android Wi-Fi connection to SmartPrayer-Device. Fingerprint scanning stops at the final RED MARK closing time.</div><div class="buttons">${button('Connect to ESP32','device-connect-auto',{style:'secondary',small:true})}${button('Check scanner','device-status',{style:'secondary',small:true})}</div></div>`+
  `<div class="metric-grid"><div class="metric"><div class="num">${number(o.active)}</div><small>Active students</small></div><div class="metric"><div class="num green">${number(present)}</div><small>Present marks today</small></div><div class="metric"><div class="num red">${number(late)}</div><small>Red marks today</small></div><div class="metric"><div class="num">${number(recent.length)}</div><small>Recent records shown</small></div></div>`+
  `<div class="cols"><div class="card"><div class="row between"><h2>Five daily prayers</h2>${button('Edit times','schedule',{style:'secondary',small:true})}</div>${schedules.map(s=>{let ph=phase(s);let counts=by['prayer:'+s.prayer]||{};let closed=ph.kind==='closed'&&!!s.opens;let marked=(counts.PRESENT||0)+(counts.RED_MARK||0)+(counts.EXCUSED||0);return `<div class="timeline-row"><div><strong>${s.prayer}</strong><br><small>${human(s.opens)}</small></div><div><div class="row between"><span class="pill ${ph.kind==='late'?'red':ph.kind==='open'?'ok':ph.kind==='closed'?'gray':'warn'}">${ph.kind==='unset'?'Not set':ph.kind==='open'?'Open':ph.kind==='late'?'Red mark':ph.kind==='closed'?'Closed':'Upcoming'}</span><span class="small">✓ ${counts.PRESENT||0} · <span class="red">Late ${counts.RED_MARK||0}</span>${closed?' · Absent '+Math.max(0,o.active-marked):''}</span></div><small>Deadline: ${human(s.deadline)}</small></div></div>`}).join('')}</div>`+
  `<div class="card"><h2>Recent manual attendance</h2>${recent.length?recent.map(r=>`<div class="list-item"><div class="row between"><strong>${esc(r.name)}</strong>${badge(r.status)}</div><small>${esc(r.session_key.replace(':',' · '))} · ${dateText(r.recorded_at)}</small></div>`).join(''):empty('No attendance records yet. Use Manual attendance to record a first entry.')}<div style="margin-top:12px">${button('Mark attendance','mark',{style:'secondary'})}</div></div></div>`+
- `<div class="card"><h2>System status</h2><div class="row between"><span>Local Android database</span><span class="pill ok">Available</span></div><hr><div class="row between"><span>ESP32 / R503Pro</span><span class="pill warn">Check Settings connection</span></div><hr><div class="row between"><span>Google Drive synchronization</span><span class="pill gray">Not configured</span></div><div class="footer-note">This version stores real data on this Android phone. Device connectivity and cross-phone cloud sync are not implemented yet.</div></div>`);
+ `<div class="card"><h2>System status</h2><div class="row between"><span>Local Android database</span><span class="pill ok">Available</span></div><hr><div class="row between"><span>ESP32 / R503Pro</span><span id="device-system-status" class="pill warn">Checking scanner…</span></div><hr><div class="row between"><span>Google Drive synchronization</span><span class="pill gray">Not configured</span></div><div class="footer-note">Fingerprint scans are saved on the ESP32 SD card. Use Import saved attendance in Settings to copy them into the Android attendance register.</div></div>`);
  if(next){timer=setInterval(()=>{if(page!=='dashboard')return;let ph=phase(next);let t=document.querySelector('#big-count'),l=document.querySelector('#count-label');if(t)t.textContent=hhmmss(ph.left);if(l)l.textContent=ph.label;},1000);}
+ ensureScheduleMonitor();
 }
 let studentQuery='',studentGroup='';
 function students(){
@@ -103,11 +238,11 @@ function schedulePage(){
  schedules.map(s=>`<div class="card"><div class="row between"><div><h2>${esc(s.prayer)}</h2><small>Late fingerprint allowance: ${s.late_minutes} min · Final close ${s.deadline?human(toHHMM(toMin(s.deadline)+Number(s.late_minutes))):'Not set'}</small></div>${badge(s.opens?'SAVED':'NOT_RECORDED')}</div>`+
  `<form class="schedule-form" data-prayer="${s.prayer}"><div class="form-grid">${field('Opening time','opens',s.opens,'time')}${field('Normal fingerprint deadline','deadline',s.deadline,'time')}${field('Session ending time','ends',s.ends,'time')}${field('RED MARK allowance (minutes)','late_minutes',s.late_minutes,'number','min="0" max="180" step="1"')}</div>`+
  (auth.admin?`<div class="buttons" style="margin:8px 0"><small style="width:100%">Quick adjust (unsaved)</small>${[-5,-2,-1,1,2,5].map(m=>`<button type="button" class="btn secondary smallbtn" data-shift="${m}">${m>0?'+':''}${m} min</button>`).join('')}<div class="row"><input aria-label="Custom shift minutes" type="number" name="shift_minutes" min="-120" max="120" step="1" placeholder="Custom minutes" style="width:140px;min-height:39px;border:1px solid #cbd9e8;border-radius:9px;padding:8px"><button type="button" class="btn secondary smallbtn" data-shift-custom="1">Apply shift</button></div></div><button type="submit" class="btn">Save ${s.prayer} schedule</button>`:'<div class="small">Only administrators can change prayer schedules.</div>')+`</form></div>`).join('')+
- `<div class="warnbox">Schedule validation: Start &lt; normal deadline ≤ final RED MARK close ≤ end. This local version supports same-day windows. Device schedule synchronization comes with ESP32 integration.</div>`);
+ `<div class="warnbox">Schedule validation: Start &lt; normal deadline ≤ final RED MARK close ≤ end. Keep the app open and connected to SmartPrayer-Device; the app starts the R503Pro scanner at opening and stops it at the final RED MARK close.</div>`);
  if(!auth.admin)document.querySelectorAll('.schedule-form input,.schedule-form select').forEach(x=>x.disabled=true);
 }
 function eventPage(){
- refreshData();layout('events','Set fingerprint windows for additional programs. Existing student IDs will be used when the device is integrated.',
+ refreshData();layout('events','Set fingerprint windows for additional programs. When an event is active today, the app automatically starts and stops the R503Pro scanner using the saved opening and final RED MARK closing times.',
  `${auth.admin?`<div class="card"><h2>${editEvent?'Edit special program':'Create special program'}</h2><form id="event-save"><div class="form-grid">${field('Program name','title',editEvent?.title||'','text','maxlength="120"')}${field('Date','event_date',editEvent?.event_date||today(),'date')}${field('Opening time','opens',editEvent?.opens||'','time')}${field('Normal deadline','deadline',editEvent?.deadline||'','time')}${field('Ending time','ends',editEvent?.ends||'','time')}${field('RED MARK allowance (minutes)','late_minutes',editEvent?.late_minutes||0,'number','min="0" max="180" step="1"')}${field('Target class / group (blank means all)','group_name',editEvent?.group_name||'','text','maxlength="80"')}</div><div class="buttons"><button class="btn" type="submit">${editEvent?'Save changes':'Create event'}</button>${editEvent?button('Cancel edit','event-reset',{style:'secondary'}):''}</div></form></div>`:''}`+
  `<div class="card"><h2>Special programs (${events.length})</h2>${events.length?events.map(e=>`<div class="list-item"><div class="row between"><div><strong>${esc(e.title)}</strong><br><small>${formatDate(e.event_date)} · ${human(e.opens)}–${human(e.ends)} · RED MARK ${e.late_minutes} min${e.group_name?' · '+esc(e.group_name):''}</small></div><span class="pill ${Number(e.active)===1?'ok':'gray'}">${Number(e.active)===1?'Active':'Cancelled'}</span></div>${auth.admin&&Number(e.active)===1?`<div class="buttons" style="margin-top:8px">${button('Edit','event-edit',{id:e.id,style:'secondary',small:true})}${button('Cancel program','event-cancel',{id:e.id,style:'danger',small:true})}</div>`:''}</div>`).join(''):empty('No special events yet.')}</div>`);
 }
@@ -190,7 +325,7 @@ function settings(){
  layout('settings','Local storage, encrypted backup and device configuration.',
  '<div class="card"><h2>Application</h2><div class="list-item row between"><div><strong>Android attendance app v4.3.2</strong><br><small>Package: '+esc(signing.package||'lk.skilltech.prayer')+'</small></div><span class="pill ok">Local database</span></div><div class="list-item"><strong>Students</strong><br><small>'+people.length+' stored in this phone\'s SQLite database</small></div><div class="list-item"><strong>Android signing SHA-1</strong><br><small style="overflow-wrap:anywhere">'+esc(signing.sha1||'Unavailable')+'</small></div><div class="buttons" style="margin-top:12px">'+button('Export students','export',{style:'secondary'})+button('Sign out','logout',{style:'subtle'})+'</div></div>'+
 
- '<div class="card"><h2>ESP32 local fingerprint device</h2><p>The app has the device Wi-Fi and administrator login saved. Tap once and approve the Android connection prompt if it appears. No password typing is needed.</p>'+
+ '<div class="card"><h2>ESP32 local fingerprint device</h2><p>The app has the device Wi-Fi and administrator login saved. It checks the ESP32 automatically and starts fingerprint scanning at each saved prayer or event opening time. Approve the Android Wi-Fi connection prompt when it appears. No password typing is needed.</p>'+
  '<div class="buttons"><button type="button" class="btn wide" data-act="device-connect-auto">Connect to ESP32 automatically</button></div>'+
  '<div class="footer-note">Device login is built in. Android may ask permission to join SmartPrayer-Device because Android controls Wi-Fi switching.</div>'+
  '<div class="buttons" style="margin-top:12px">'+button('Check sensor status','device-status',{style:'secondary'})+button('Start attendance scanning','device-scan-start')+button('Stop attendance scanning','device-scan-stop',{style:'secondary'})+button('Import saved attendance','device-import')+'</div>'+
@@ -214,7 +349,7 @@ document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b)
  if(['dashboard','students','mark','schedule','events','reports','staff','cloud','settings'].includes(action)){go(action);return;}
  switch(action){
  case 'login-page':access('login');break;case'signup-page':access('signup');break;
- case 'logout':api('lock');access();break;
+ case 'logout':stopScheduleMonitor();api('lock');access();break;
  case 'central-drive-connect':api('centralDriveConnect');showToast('Opening institution Google authorization…');break;
  case 'central-drive-backup':api('centralDriveBackup');showToast('Starting encrypted institution backup…');break;
  case 'central-refresh':api('centralRefresh');showToast('Loading central overview…');break;
@@ -271,7 +406,7 @@ document.addEventListener('submit',e=>{e.preventDefault();let form=e.target,d=Ob
  case 'event-save':api('eventSave',{...d,id:editEvent?.id||'',late_minutes:Number(d.late_minutes)});editEvent=null;eventPage();showToast('Special event saved.');break;
  }}catch(err){showToast(err.message);}});
 document.addEventListener('submit',e=>{if(!e.target.classList.contains('schedule-form'))return;e.preventDefault();try{let d=Object.fromEntries(new FormData(e.target));api('scheduleSave',{...d,prayer:e.target.dataset.prayer,late_minutes:Number(d.late_minutes)});schedulePage();showToast('Schedule saved permanently.');}catch(err){showToast(err.message);}});
-window.onDeviceConnected=(data,success)=>{if(success){let status;try{status=JSON.parse(data);}catch(e){status={};}showToast('ESP32 connected. Sensor '+(status.connected?'ready':'not detected')+' · '+(status.stored||0)+'/'+(status.capacity||0)+' templates. '+(status.clock_message||''));}else showToast('ESP32 connection failed: '+data);};
+window.onDeviceConnected=(data,success)=>{if(success){let status;try{status=JSON.parse(data);}catch(e){status={};}showToast('ESP32 connected. Sensor '+(status.connected?'ready':'not detected')+' · '+(status.stored||0)+'/'+(status.capacity||0)+' templates. '+(status.clock_message||''));syncAttendanceScanner(true);}else{showToast('ESP32 connection failed: '+data);setScannerPanel('error','ESP32 connection failed: '+data);}};
 window.onCentralUpdate=(event,data)=>{
  if(event==='invite'){centralInvite=data.code;centralFeedback='Invitation generated; share it securely.';}
  else if(event==='deviceCreated'){newDeviceKey='Device '+data.device_id+' · Key '+data.device_key;centralFeedback='Device credential generated. Copy it now.';}
