@@ -245,7 +245,7 @@ public class MainActivity extends Activity {
                     return pack(connectLocalDevice(d.getString("username"),d.getString("password")),null);
                 case "deviceStatus":
                     staff.requireAdminAccess();
-                    return pack(new JSONObject(deviceRequest("GET","/status",null,true)),null);
+                    return pack(new JSONObject(deviceRequest("GET","/status",null,false)),null);
                 case "deviceScanStart":
                     staff.requireAdminAccess();
                     return pack(deviceRequest("POST","/rapid/start","",true),null);
