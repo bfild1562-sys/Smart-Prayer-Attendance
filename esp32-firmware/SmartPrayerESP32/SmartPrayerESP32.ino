@@ -562,6 +562,66 @@ bool validStudent(uint16_t &out) {
   return true;
 }
 
+// Automatic R503 recovery: restart UART and re-authenticate without requiring
+// a person to press the ESP32 EN button. If the sensor stays unresponsive,
+// perform one automatic ESP32 restart per fault episode; retry quietly after it.
+unsigned long sensorHealthAt=0;
+unsigned long sensorRetryAt=0;
+uint8_t sensorFailStreak=0;
+bool recoverFingerprintSensor(const char *reason){
+  rapidMode=false;
+  retryAfterCancel=false;
+  state=ST_IDLE;
+  sensorOK=false;
+  rxPos=0; rxExpected=0;
+  fpSerial.end();
+  delay(100);
+  while(fpSerial.available()) fpSerial.read();
+  fpSerial.begin(57600,SERIAL_8N1,16,17);
+  finger.begin(57600);
+  delay(180);
+  if(finger.verifyPassword()){
+    sensorOK=true;
+    if(finger.getParameters()==FINGERPRINT_OK) sensorCapacity=finger.capacity;
+    sensorFailStreak=0;
+    sensorRetryAt=0;
+    devicePrefs.putBool("fp_auto_reset_done",false);
+    recount();
+    finish(String("Fingerprint sensor recovered automatically (")+reason+"). Ready.", "working");
+    Serial.println("R503 recovery succeeded.");
+    return true;
+  }
+  sensorFailStreak++;
+  sensorRetryAt=millis()+5000UL;
+  statusText="Fingerprint sensor not responding. Automatic recovery retry "+String(sensorFailStreak)+".";
+  statusStyle="error";
+  Serial.println(statusText);
+  if(sensorFailStreak>=3 && !devicePrefs.getBool("fp_auto_reset_done",false)){
+    devicePrefs.putBool("fp_auto_reset_done",true);
+    Serial.println("R503 still not responding; restarting ESP32 automatically once.");
+    delay(150);
+    ESP.restart();
+  }
+  return false;
+}
+void sensorHealthTask(){
+  if(state!=ST_IDLE || rapidMode) return;
+  const unsigned long now=millis();
+  if(!sensorOK){
+    if((int32_t)(now-sensorRetryAt)>=0) recoverFingerprintSensor("retry");
+    return;
+  }
+  if(now-sensorHealthAt<30000UL) return;
+  sensorHealthAt=now;
+  if(!finger.verifyPassword()){
+    Serial.println("R503 health check failed; starting automatic recovery.");
+    recoverFingerprintSensor("health check");
+  }else{
+    sensorFailStreak=0;
+    devicePrefs.putBool("fp_auto_reset_done",false);
+  }
+}
+
 bool ready() {
   if (!sensorOK) { server.send(503,"text/plain","Sensor unavailable."); return false; }
   if (state != ST_IDLE || rapidMode) { server.send(409,"text/plain","Operation running. Stop continuous scanning or cancel first."); return false; }
@@ -777,13 +837,32 @@ void doDelete() {
     finish("Delete incomplete: primary code "+String(firstDelete,HEX)+", secondary code "+String(secondDelete,HEX)+".","error");
     server.send(500,"text/plain",statusText); return;
   }
-  bool primaryRemains=false,secondaryRemains=false;
+  // The R503Pro may update its index bitmap a short time after DeleteChar ACK.
+  // Retry and require TWO consecutive clean reads of both student slots.
+  bool primaryRemains=true,secondaryRemains=true;
   uint8_t verifyPrimary=0,verifySecondary=0;
-  if(!readTemplateOccupied(primaryId,primaryRemains,verifyPrimary) ||
-     !readTemplateOccupied(secondaryId,secondaryRemains,verifySecondary) ||
-     primaryRemains || secondaryRemains){
+  bool verifiedEmpty=false;
+  uint8_t cleanReads=0;
+  for(uint8_t attempt=0;attempt<6 && cleanReads<2;attempt++){
+    delay(120);
+    bool p=false, s2=false;
+    bool pRead=readTemplateOccupied(primaryId,p,verifyPrimary);
+    bool sRead=readTemplateOccupied(secondaryId,s2,verifySecondary);
+    if(pRead && sRead && !p && !s2){
+      primaryRemains=false; secondaryRemains=false; cleanReads++;
+    }else{
+      primaryRemains=p; secondaryRemains=s2; cleanReads=0;
+    }
+  }
+  verifiedEmpty = cleanReads>=2;
+  if(!verifiedEmpty){
     recount();
-    server.send(500,"text/plain","Deletion verification failed. Check the sensor before re-enrolling."); return;
+    String why="Deletion not yet verified. Primary bitmap code 0x"+String(verifyPrimary,HEX)+
+      (primaryRemains?", still occupied":"")+
+      "; secondary bitmap code 0x"+String(verifySecondary,HEX)+
+      (secondaryRemains?", still occupied":"")+
+      ". Do not re-enroll yet; check sensor status and retry removal.";
+    server.send(500,"text/plain",why); return;
   }
   recount();
   finish("Student "+String(student)+": fingerprint slots verified empty.","ok");
@@ -1041,10 +1120,8 @@ void processState() {
       playSound(2);
     }
   } else if (state == ST_CANCELING && millis() - stateStart > 3000UL) {
-    sensorOK = false;
-    rapidMode = false;
-    retryAfterCancel = false;
-    finish("Cancel not acknowledged. Restart ESP32 and sensor before other commands.","error");
+    say("Sensor did not acknowledge cancel. Recovering fingerprint reader automatically...");
+    recoverFingerprintSensor("cancel timeout");
   }
 }
 
@@ -1097,11 +1174,13 @@ void setup() {
   finger.begin(57600);
   sensorOK = finger.verifyPassword();
   if (sensorOK) {
+    devicePrefs.putBool("fp_auto_reset_done",false);
     if (finger.getParameters() == FINGERPRINT_OK) sensorCapacity = finger.capacity;
     recount();
     finish("Sensor ready. Native AutoEnroll 6+6 / AutoIdentify enabled.","working");
   } else {
-    finish("Sensor not found. Check ESP32 GPIO16/17 and 3.3V wiring.","error");
+    sensorRetryAt=millis()+5000UL;
+    finish("Sensor not found. Automatic reconnection will retry.","error");
   }
   initHardware();
   // Standalone local device network: no router, hotspot client mode or cloud connection.
@@ -1152,6 +1231,7 @@ void loop() {
   server.handleClient();
   if (state == ST_ENROLL_ACTIVE || state == ST_IDENTIFY_ACTIVE || state == ST_CANCELING) processRx();
   processState();
+  sensorHealthTask();
   updateSound();
   updateDeviceUI();
   yield();
