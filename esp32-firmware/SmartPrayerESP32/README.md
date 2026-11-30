@@ -1,32 +1,40 @@
-# Smart Prayer Attendance — ESP32 / R503Pro Firmware
+# Smart Prayer Attendance — Standalone ESP32 / R503Pro Firmware
 
-This branch contains the ESP32 firmware work-in-progress for the Smart Prayer Attendance system. It is not approved for flashing or live attendance use until the CI build and supervised hardware tests pass.
+This firmware runs the fingerprint device as a self-contained local Wi-Fi access point. It does **not** connect to Railway, the internet, a phone hotspot, or any remote server. It does not use a `config.h` file.
 
-## Fingerprint design
+## Connect from the Android phone
 
-- 750 logical primary slots: **1–750**.
-- 750 logical secondary slots: **751–1500**.
-- Student 1 maps to logical slots 1 and 751; student 750 maps to 750 and 1500.
-- The R503Pro native PageID is zero-based (0–1499). Firmware translates logical slot N to native PageID N-1 and converts matches back to logical slots.
-- Each finger is registered as one template using the R503Pro's native AutoEnroll command (0x31), which performs six image captures and merges them into one template.
-- AutoIdentify (0x32) searches from native PageID 0 across the sensor-reported capacity.
-- Duplicate-fingerprint checking is enabled for both slots, so the secondary template must be a different finger.
-- Secondary registration is controlled by a saved on/off setting. If enabled at first registration, the device registers primary then secondary. If enabled later and primary already exists, the next registration can add only the secondary finger.
-- Existing templates are never overwritten automatically. Delete is an explicit staff action and checks both logical slots.
+1. Power the ESP32.
+2. On the phone, connect to Wi-Fi **SmartPrayer-Device**.
+3. Wi-Fi password: **PrayerDevice26**.
+4. Open `http://192.168.4.1`.
+5. The device login username is `admin`. The first-boot password is generated and printed in Arduino Serial Monitor at 115200 baud. It is saved in ESP32 NVS and remains the same after restart.
 
-The R503Pro manual specifies 1,500 templates and native PageIDs 0–1499. Actual capacity is still read from the connected sensor at startup; enrollment is blocked if the selected native ID is outside the reported capacity.
+The Android app's existing Register Fingerprint action opens this local device address with the selected student's internal fingerprint number.
 
-## Student lookup
+## Fingerprint storage
 
-The web console accepts the student's **index/admission number** and looks up the matching roster record from the device's downloaded configuration. The student's name and class are shown automatically. The roster's internal `fingerprint_number` (1–750) is used for slot allocation.
+- Up to 750 primary student slots: logical slots 1–750.
+- Optional second finger slots: logical slots 751–1500.
+- Each finger template uses six captures through R503Pro AutoEnroll.
+- AutoIdentify searches the sensor library.
+- Duplicate-fingerprint checking is enabled.
+- Existing templates are never overwritten automatically.
+- The second slot is intended for a different finger.
 
-## Registration feedback
+## Local records
 
-- Separate registration-start, sample-accepted, lift/place, and completion buzzer patterns.
-- Dedicated ST7735 registration screen showing student name, admission/index number, primary/secondary finger, six-sample progress, and current instruction.
-- Display refresh is immediate at the next screen refresh; no decorative animation is used.
+Successful matches are appended to `/attendance.jsonl` on the SD card. Each record contains sequence number, student fingerprint number, logical slot, confidence, RTC timestamp (if the RTC has been set), uptime, and device ID.
 
-## Confirmed wiring used by the existing working hardware test
+Download records from the protected endpoint:
+
+`http://192.168.4.1/attendance.jsonl`
+
+The device web console also provides fingerprint enrollment, deletion, one-shot scanning, continuous scanning, status, and diagnostic CSV export. Attendance is recorded locally whenever a fingerprint is recognized; prayer-window rules and central synchronization remain the responsibility of the Android app.
+
+The Android app can set the RTC through the protected `POST /time` endpoint with a Unix timestamp in the `unix` form field. If the RTC has not been set, records still save with `timestamp_ms: 0` and a valid device uptime.
+
+## Hardware pins
 
 | Component | ESP32 connection |
 |---|---|
@@ -42,9 +50,9 @@ The web console accepts the student's **index/admission number** and looks up th
 | DS3231 SDA / SCL | GPIO21 / GPIO22 |
 | Passive buzzer | GPIO25 |
 
-TFT and SD share the SPI bus. They must have separate chip-select pins; the firmware deselects both before initializing the display and SD card. The SD card and TFT must not be selected simultaneously. The previous README pin values were incorrect; use this table for this firmware branch.
+TFT and SD share SPI and use separate chip-select pins.
 
-## Libraries and build
+## Libraries / build
 
 - ESP32 Arduino core 3.0.7
 - Adafruit Fingerprint Sensor Library
@@ -55,8 +63,4 @@ TFT and SD share the SPI bus. They must have separate chip-select pins; the firm
 
 Compile target: `esp32:esp32:esp32` (classic ESP32-WROOM-32).
 
-## Configuration and safety
-
-Configure `config.h` privately with a unique AP password, admin key, Wi-Fi credentials, server URL, device ID/key and HTTPS root certificate. Never commit real credentials.
-
-Do not flash this branch until the GitHub Actions build succeeds and the exact R503Pro model, capacity, UART wiring, TFT, SD and buzzer are checked on the actual device. Do not erase the fingerprint library as a troubleshooting step.
+**Safety:** because the board was previously reported hot, do not power it while it is abnormally hot. Test the ESP32 board alone first; firmware changes cannot fix a short circuit, damaged regulator, or bad power supply.
