@@ -11,6 +11,9 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.graphics.Color;
 import android.net.Uri;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.util.Base64;
 import android.view.View;
@@ -242,7 +245,13 @@ public class MainActivity extends Activity {
                     return pack(connectLocalDevice(d.getString("username"),d.getString("password")),null);
                 case "deviceStatus":
                     staff.requireAdminAccess();
-                    return pack(new JSONObject(deviceRequest("GET","/status",null,false)),null);
+                    return pack(new JSONObject(deviceRequest("GET","/status",null,true)),null);
+                case "deviceScanStart":
+                    staff.requireAdminAccess();
+                    return pack(deviceRequest("POST","/rapid/start","",true),null);
+                case "deviceScanStop":
+                    staff.requireAdminAccess();
+                    return pack(deviceRequest("POST","/rapid/stop","",true),null);
                 case "deviceEnroll":
                     staff.requireAdminAccess();
                     int fingerprintNumber=d.getInt("number");
@@ -265,26 +274,57 @@ public class MainActivity extends Activity {
                 }
             }catch(android.database.sqlite.SQLiteConstraintException e){return pack(null,"This admission number is already in use.");}
             catch(IllegalArgumentException|IllegalStateException e){return pack(null,e.getMessage());}
-            catch(Exception e){return pack(null,"Could not complete this operation.");}
+            catch(Exception e){
+                String message=e.getMessage();
+                if(message==null||message.trim().isEmpty())message=e.getClass().getSimpleName();
+                if(action.startsWith("device"))return pack(null,"ESP32: "+message);
+                return pack(null,"Could not complete this operation.");
+            }
         }
     }
 
 
-    private String deviceRequest(String method,String path,String body,boolean authenticated) throws Exception {
-        HttpURLConnection c=(HttpURLConnection)new URL("http://192.168.4.1"+path).openConnection();
-        c.setRequestMethod(method);c.setConnectTimeout(5000);c.setReadTimeout(25000);c.setUseCaches(false);
-        if(authenticated){
-            if(localDeviceUsername.isEmpty()||localDevicePassword.isEmpty())throw new IllegalStateException("Connect to the ESP32 first and enter its device administrator password.");
-            c.setRequestProperty("X-Device-User",localDeviceUsername);
-            c.setRequestProperty("X-Device-Password",localDevicePassword);
+    // Route local ESP32 requests over Wi-Fi even when Android keeps mobile data active.
+    private HttpURLConnection openDeviceConnection(String path) throws IOException {
+        URL url=new URL("http://192.168.4.1"+path);
+        ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+        if(cm==null)throw new IOException("Android network service is unavailable.");
+        for(Network network:cm.getAllNetworks()){
+            NetworkCapabilities caps=cm.getNetworkCapabilities(network);
+            if(caps!=null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){
+                java.net.URLConnection connection=network.openConnection(url);
+                if(connection instanceof HttpURLConnection)return (HttpURLConnection)connection;
+            }
         }
-        if(body!=null){c.setDoOutput(true);c.setRequestProperty("Content-Type","application/x-www-form-urlencoded; charset=UTF-8");try(OutputStream os=c.getOutputStream()){os.write(body.getBytes(StandardCharsets.UTF_8));}}
-        int code=c.getResponseCode();InputStream stream=code>=200&&code<400?c.getInputStream():c.getErrorStream();
-        StringBuilder out=new StringBuilder();
-        if(stream!=null)try(BufferedReader br=new BufferedReader(new InputStreamReader(stream,StandardCharsets.UTF_8))){String line;while((line=br.readLine())!=null){out.append(line).append('\n');if(out.length()>5000000)throw new IOException("Device response is too large.");}}
-        c.disconnect();
-        if(code<200||code>=300)throw new IllegalStateException("ESP32 HTTP "+code+": "+out.toString().trim());
-        return out.toString().trim();
+        throw new IOException("No Wi-Fi network is connected. Join SmartPrayer-Device and choose to stay connected even though it has no internet.");
+    }
+
+    private String deviceRequest(String method,String path,String body,boolean authenticated) throws Exception {
+        HttpURLConnection c=openDeviceConnection(path);
+        try{
+            c.setRequestMethod(method);c.setConnectTimeout(7000);c.setReadTimeout(25000);c.setUseCaches(false);
+            c.setInstanceFollowRedirects(false);
+            if(authenticated){
+                if(localDeviceUsername.isEmpty()||localDevicePassword.isEmpty())throw new IllegalStateException("Connect to the ESP32 first and enter its device administrator password.");
+                c.setRequestProperty("X-Device-User",localDeviceUsername);
+                c.setRequestProperty("X-Device-Password",localDevicePassword);
+            }
+            if(body!=null){
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type","application/x-www-form-urlencoded; charset=UTF-8");
+                byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
+                c.setFixedLengthStreamingMode(bytes.length);
+                try(OutputStream os=c.getOutputStream()){os.write(bytes);}
+            }
+            int code=c.getResponseCode();
+            InputStream stream=code>=200&&code<400?c.getInputStream():c.getErrorStream();
+            StringBuilder out=new StringBuilder();
+            if(stream!=null)try(BufferedReader br=new BufferedReader(new InputStreamReader(stream,StandardCharsets.UTF_8))){
+                String line;while((line=br.readLine())!=null){out.append(line).append('\n');if(out.length()>5000000)throw new IOException("ESP32 response is too large.");}
+            }
+            if(code<200||code>=300)throw new IllegalStateException("HTTP "+code+(out.length()>0?": "+out.toString().trim():" (empty response)"));
+            return out.toString().trim();
+        }finally{c.disconnect();}
     }
     private JSONObject connectLocalDevice(String username,String password) throws Exception {
         String oldUser=localDeviceUsername,oldPass=localDevicePassword;
