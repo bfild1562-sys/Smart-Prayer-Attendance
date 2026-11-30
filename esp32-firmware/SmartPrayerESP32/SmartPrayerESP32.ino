@@ -514,9 +514,12 @@ bool validLogicalSlot(uint16_t logicalSlot) {
 // Unlike loadModel(), this tells us whether a page is occupied without trying
 // to load a possibly empty/corrupt template into the character buffer.
 // R503 bitmap: 256 IDs per page, 32 bytes; bit 7 represents the first ID.
-bool readTemplateOccupied(uint16_t sensorId, bool &occupied, uint8_t &sensorCode) {
-  if (sensorId >= sensorCapacity) { sensorCode = 0x0B; return false; }
-  const uint8_t page = (uint8_t)(sensorId >> 8);
+bool readTemplateBitmapPage(uint8_t page, uint8_t bitmap[32], uint8_t &sensorCode) {
+  const uint16_t firstId = (uint16_t)page * 256U;
+  if (sensorCapacity == 0 || firstId >= sensorCapacity) {
+    sensorCode = 0x0B;
+    return false;
+  }
   discardOldPackets();
   sendFP(0x1F, &page, 1);
 
@@ -532,7 +535,7 @@ bool readTemplateOccupied(uint16_t sensorId, bool &occupied, uint8_t &sensorCode
   }
   if (pos != sizeof(packet) || packet[6] != 0x07 ||
       packet[7] != 0x00 || packet[8] != 0x23) {
-    sensorCode = 0xFE; // timeout or malformed acknowledgement
+    sensorCode = 0xFE;
     return false;
   }
   uint16_t sum = 0;
@@ -541,11 +544,17 @@ bool readTemplateOccupied(uint16_t sensorId, bool &occupied, uint8_t &sensorCode
   if (sum != received) { sensorCode = 0xFD; return false; }
   sensorCode = packet[9];
   if (sensorCode != 0x00) return false;
+  memcpy(bitmap, packet + 10, 32);
+  return true;
+}
 
+bool readTemplateOccupied(uint16_t sensorId, bool &occupied, uint8_t &sensorCode) {
+  if (sensorId >= sensorCapacity) { sensorCode = 0x0B; return false; }
+  uint8_t bitmap[32];
+  if (!readTemplateBitmapPage((uint8_t)(sensorId >> 8), bitmap, sensorCode)) return false;
   const uint16_t offset = sensorId & 0x00FF;
-  const uint8_t tableByte = packet[10 + (offset / 8)];
   const uint8_t mask = (uint8_t)(1U << (7 - (offset % 8)));
-  occupied = (tableByte & mask) != 0;
+  occupied = (bitmap[offset / 8] & mask) != 0;
   return true;
 }
 
@@ -868,6 +877,79 @@ void doDelete() {
   finish("Student "+String(student)+": fingerprint slots verified empty.","ok");
   server.send(200,"application/json",R"json({"ok":true,"deleted":true})json");
 }
+
+void doDeleteAll() {
+  if (!ready()) return;
+  if (sensorCapacity == 0 || sensorCapacity > LOGICAL_SLOT_COUNT) {
+    server.send(503,"text/plain","Sensor capacity is unavailable or outside the supported 1–1500 template range.");
+    return;
+  }
+
+  uint16_t before = storedCount;
+  if (finger.getTemplateCount() == FINGERPRINT_OK) before = finger.templateCount;
+
+  uint8_t eraseCode = finger.emptyDatabase();
+  if (eraseCode != FINGERPRINT_OK) {
+    recount();
+    String message = "Sensor rejected bulk fingerprint erase. Sensor code 0x" + String(eraseCode, HEX) + ".";
+    finish(message, "error");
+    server.send(500,"text/plain",message);
+    return;
+  }
+
+  const uint8_t pageCount = (uint8_t)((sensorCapacity + 255U) / 256U);
+  uint16_t remaining = 0;
+  uint8_t failedPage = 0xFF;
+  uint8_t verifyCode = 0;
+
+  // Verify every native sensor page. If the R503 acknowledges before its
+  // index bitmap settles, repeat the erase once and verify again.
+  for (uint8_t attempt = 0; attempt < 2; attempt++) {
+    remaining = 0;
+    failedPage = 0xFF;
+    for (uint8_t page = 0; page < pageCount; page++) {
+      uint8_t bitmap[32];
+      if (!readTemplateBitmapPage(page, bitmap, verifyCode)) {
+        failedPage = page;
+        break;
+      }
+      const uint16_t pageStart = (uint16_t)page * 256U;
+      for (uint16_t offset = 0; offset < 256U; offset++) {
+        if (pageStart + offset >= sensorCapacity) break;
+        if (bitmap[offset / 8] & (uint8_t)(1U << (7 - (offset % 8)))) remaining++;
+      }
+    }
+    if (failedPage != 0xFF || remaining == 0) break;
+    if (attempt == 0) {
+      delay(180);
+      eraseCode = finger.emptyDatabase();
+      if (eraseCode != FINGERPRINT_OK) break;
+    }
+  }
+
+  recount();
+  if (failedPage != 0xFF) {
+    String message = "Bulk erase was acknowledged, but verification failed on sensor bitmap page " +
+                     String(failedPage) + " (code 0x" + String(verifyCode, HEX) +
+                     "). Check the sensor before enrolling again.";
+    finish(message, "error");
+    server.send(503,"text/plain",message);
+    return;
+  }
+  if (remaining != 0) {
+    String message = "Bulk erase incomplete: " + String(remaining) +
+                     " fingerprint templates remain. Student records and attendance were not changed.";
+    finish(message, "error");
+    server.send(500,"text/plain",message);
+    return;
+  }
+
+  finish("All " + String(before) +
+         " fingerprint templates erased. Student records and attendance are unchanged.", "ok");
+  server.send(200,"application/json",
+              "{\"ok\":true,\"cleared\":true,\"deleted_templates\":" + String(before) + "}");
+}
+
 void doCancel() {
   if (state == ST_ENROLL_ACTIVE || state == ST_IDENTIFY_ACTIVE) {
     rapidMode = false;
@@ -1222,6 +1304,7 @@ void setup() {
   server.on("/logs.csv",HTTP_GET,[](){if(adminAllowed())handleCsv();});
   server.on("/logs/clear",HTTP_POST,[](){if(adminAllowed())clearLogs();});
   server.on("/delete",HTTP_POST,[](){if(adminAllowed())doDelete();});
+  server.on("/delete-all",HTTP_POST,[](){if(adminAllowed())doDeleteAll();});
   server.on("/cancel",HTTP_POST,[](){if(adminAllowed())doCancel();});
   server.on("/beep",HTTP_POST,[](){if(adminAllowed())doBeep();});
   server.begin();
