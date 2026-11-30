@@ -351,7 +351,16 @@ void beginSoundStep() {
 void playSound(uint8_t kind) {
   buzzerOff();
   soundNotes = nullptr;
-  if (kind == 1) {
+  if (kind == 6) {
+    soundNotes = SOUND_REGISTER;
+    soundLength = 2;
+  } else if (kind == 7) {
+    soundNotes = SOUND_CAPTURE;
+    soundLength = sizeof(SOUND_CAPTURE) / sizeof(SOUND_CAPTURE[0]);
+  } else if (kind == 8) {
+    soundNotes = SOUND_LATE;
+    soundLength = sizeof(SOUND_LATE) / sizeof(SOUND_LATE[0]);
+  } else if (kind == 1) {
     soundNotes = SOUND_MATCH;
     soundLength = sizeof(SOUND_MATCH) / sizeof(SOUND_MATCH[0]);
   } else if (kind == 2) {
@@ -918,16 +927,18 @@ void doDelete() {
   if (!ready()) return;
   uint16_t student;
   if (!validStudent(student)) return;
-  uint16_t slot = firstSlot(student);
-  // Manufacturer's delete command supports deleting a block of two slots.
-  uint8_t firstDelete = finger.deleteModel(slot);
-  uint8_t secondDelete = finger.deleteModel(slot + 1);
+  const uint16_t primaryId = logicalToSensorId(firstSlot(student));
+  const uint16_t secondaryId = logicalToSensorId(secondSlot(student));
+  uint8_t firstDelete = finger.deleteModel(primaryId);
+  uint8_t secondDelete = finger.deleteModel(secondaryId);
   recount();
-  if (firstDelete == FINGERPRINT_OK && secondDelete == FINGERPRINT_OK) {
-    finish("Student " + String(student) + ": both templates deleted.", "ok");
-    server.send(200,"text/plain","Both templates deleted.");
+  const bool firstOK = firstDelete == FINGERPRINT_OK || firstDelete == 0x10 || firstDelete == 0x22;
+  const bool secondOK = secondDelete == FINGERPRINT_OK || secondDelete == 0x10 || secondDelete == 0x22;
+  if (firstOK && secondOK) {
+    finish("Student " + String(student) + ": primary and secondary slots checked/deleted.", "ok");
+    server.send(200,"text/plain","Both logical slots checked/deleted.");
   } else {
-    finish("Delete incomplete: slot1 code " + String(firstDelete) + ", slot2 code " + String(secondDelete) + ".", "error");
+    finish("Delete incomplete: primary code " + String(firstDelete,HEX) + ", secondary code " + String(secondDelete,HEX) + ".", "error");
     server.send(500,"text/plain",statusText);
   }
 }
@@ -983,19 +994,23 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
         uint8_t count = step / 2;
         if (count > completedInTemplate) {
           completedInTemplate = count;
-          // One short audible acknowledgement for EACH of all 12 scans.
-          playSound(4);
+          playSound(4); // accepted-sample chirp
         }
-        say("Template " + String(activeTemplate) + "/2: " + String(completedInTemplate) + "/6 scans processed. Remove and reposition finger.");
+        say(String(activeTemplate == 1 ? "PRIMARY" : "SECONDARY") + " sample " +
+            String(completedInTemplate) + "/6 ACCEPTED. REMOVE FINGER.");
       } else {
         uint8_t n = (step + 1) / 2;
-        say("Template " + String(activeTemplate) + "/2: capturing scan " + String(n) + "/6...");
+        if (n > 1) playSound(7);
+        say(String(activeTemplate == 1 ? "PRIMARY" : "SECONDARY") +
+            " sample " + String(n) + "/6: PLACE FINGER.");
       }
     } else if (step == 13) say("Checking duplicate fingerprint...");
     else if (step == 14) say("Combining six captures into one template...");
     else if (step == 15) {
-      uint16_t expected = firstSlot(activeStudent) + activeTemplate - 1;
-      if (id != expected) { failOperation(0xFE,"AutoEnroll (wrong returned storage ID)"); return; }
+      const uint16_t expectedLogical = activeTemplate == 1 ? firstSlot(activeStudent) : secondSlot(activeStudent);
+      const uint16_t expectedSensorId = logicalToSensorId(expectedLogical);
+      if (id != expectedSensorId) { failOperation(0xFE,"AutoEnroll (wrong returned storage ID)"); return; }
+      const uint16_t logicalSlot = sensorIdToLogical(id);
       completedInTemplate = 6;
       templatesSaved++;
       completedInTemplate = 0; // Saved captures are counted by templatesSaved.
@@ -1003,12 +1018,13 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
       stateStart = millis();
       recount();
       if (activeTemplate == 1 && templatesWanted == 2) {
-        say("Template 1 SAVED in slot " + String(id) + ". REMOVE finger to begin template 2.");
+        say("PRIMARY SAVED in logical slot " + String(logicalSlot) + ". REMOVE finger, then use the OTHER finger.");
+        playSound(8);
       } else {
-        appendLog(3, activeStudent, id, 0, 0);
+        appendLog(3, activeStudent, logicalSlot, 0, 0);
         String detail = templatesWanted == 1
-          ? "SUCCESS: Student " + String(activeStudent) + " registered with one template in slot " + String(id) + "."
-          : "SUCCESS: Student " + String(activeStudent) + " registered in slots " + String(firstSlot(activeStudent)) + " and " + String(id) + ".";
+          ? "SUCCESS: Student " + String(activeStudent) + " registered. Primary logical slot " + String(logicalSlot) + "."
+          : "SUCCESS: Student " + String(activeStudent) + " registered with two different fingers in logical slots " + String(firstSlot(activeStudent)) + " and " + String(logicalSlot) + ".";
         finish(detail, "ok");
         playSound(3);
       }
@@ -1046,17 +1062,19 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
     searchMs = millis() - (firstCaptureAt ? firstCaptureAt : stateStart);
     matchedSlot = id;
     matchConfidence = score;
-    if (id >= 1 && id <= 1500) {
-      matchedStudent = studentFromSlot(id);
+    const uint16_t logicalSlot = sensorIdToLogical(id);
+    if (validLogicalSlot(logicalSlot) && id < sensorCapacity) {
+      matchedSlot = logicalSlot;
+      matchedStudent = studentFromSlot(logicalSlot);
       lastResultKind = 1;
       if (rapidMode) rapidMatches++;
-      appendLog(1, matchedStudent, id, score, searchMs);
-      String mark=recordAttendance(id,score);
+      appendLog(1, matchedStudent, logicalSlot, score, searchMs);
+      String mark=recordAttendance(logicalSlot,score);
       if(mark=="PRESENT"){
-        waitForNextFinger("PRESENT: Student " + String(matchedStudent) + " (slot " + String(id) + ").", "ok");
+        waitForNextFinger("PRESENT: Student " + String(matchedStudent) + " (logical slot " + String(logicalSlot) + ").", "ok");
         playSound(1);
       }else if(mark=="RED_MARK"){
-        waitForNextFinger("RED MARK: Student " + String(matchedStudent) + " (slot " + String(id) + ").", "error");
+        waitForNextFinger("RED MARK: Student " + String(matchedStudent) + " (logical slot " + String(logicalSlot) + ").", "error");
         playSound(5);
       }else{
         waitForNextFinger("NO ATTENDANCE SAVED: " + mark, "error");
@@ -1066,8 +1084,8 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
       matchedStudent = -1;
       lastResultKind = 4;
       if (rapidMode) rapidFailures++;
-      appendLog(4, 0, id, score, searchMs);
-      waitForNextFinger("Sensor returned an unassigned slot " + String(id) + ".", "error");
+      appendLog(4, 0, logicalSlot, score, searchMs);
+      waitForNextFinger("Sensor returned an unassigned native ID " + String(id) + ".", "error");
       playSound(2);
     }
   }
@@ -1195,6 +1213,8 @@ bool adminAllowed(){
 void setup() {
   pinMode(BUZZER_PIN, OUTPUT);
   buzzerOff();
+  devicePrefs.begin("spa-device", false);
+  secondaryFingerEnabled = devicePrefs.getBool("secondary", false);
   Serial.begin(115200);
   delay(300);
   fpSerial.begin(57600,SERIAL_8N1,16,17);
