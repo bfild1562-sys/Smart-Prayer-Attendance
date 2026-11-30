@@ -256,7 +256,7 @@ public class MainActivity extends Activity {
                     return pack(connectLocalDevice("admin","79159746"),null);
                 case "deviceConnectAuto":
                     staff.requireAdminAccess();
-                    startLocalDeviceConnection();
+                    runOnUiThread(()->startLocalDeviceConnection());
                     return pack("Wi-Fi connection requested. Approve Android connection prompt if shown.",null);
                 case "deviceStatus":
                     staff.requireAdminAccess();
