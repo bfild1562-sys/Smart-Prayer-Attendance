@@ -82,7 +82,7 @@ Enable secondary fingerprint (a different finger)
 </section>
 <section class="card">
 <h2>Live recognition log</h2><p class="muted">Most recent entries at the top. Time column is since ESP32 startup (not clock time). Process ms begins after the capture-progress packet. Up to 350 entries are held in RAM; export before restarting or power loss.</p>
-<div class="buttons"><button onclick="downloadCsv()" class="gray">⬇ Export CSV</button><button class="gray" onclick="clearLog()">Clear log</button></div>
+<div class="buttons"><button onclick="downloadCsv()" class="gray">⬇ Export test CSV</button><button onclick="downloadAttendance()" class="green">⬇ Download saved attendance</button><button class="gray" onclick="clearLog()">Clear test log</button></div>
 <div class="scroll"><table><thead><tr><th>Uptime</th><th>Result</th><th>Student ID</th><th>Slot</th><th>Score</th><th>Process (ms)</th></tr></thead><tbody id="logBody"><tr id="empty"><td colspan="6">No scans recorded yet.</td></tr></tbody></table></div>
 </section>
 <section class="card"><h2>Test buzzer sounds</h2><div class="buttons"><button class="gray" onclick="testSound('capture')">Scan chirp</button><button class="gray" onclick="testSound('success')">Success</button><button class="gray" onclick="testSound('fail')">Failure</button><button class="gray" onclick="testSound('register')">Registration melody</button></div></section>
@@ -160,6 +160,14 @@ async function rapid(which){
  await refresh();
 }
 async function testSound(type){try{const r=await fetch('/beep?type='+type,{method:'POST',headers:adminHeaders()});if(!r.ok)alert(await r.text())}catch(e){alert('Buzzer test connection error')}}
+async function downloadAttendance(){
+ try{
+  const r=await fetch('/attendance.jsonl',{headers:adminHeaders()});
+  if(!r.ok)throw Error(await r.text());
+  const b=await r.blob(),url=URL.createObjectURL(b),a=document.createElement('a');
+  a.href=url;a.download='smart_prayer_attendance.jsonl';a.click();URL.revokeObjectURL(url);
+ }catch(e){alert('Could not download saved attendance: '+e.message)}
+}
 async function downloadCsv(){try{const r=await fetch('/logs.csv',{headers:adminHeaders()});if(!r.ok)throw Error(await r.text());const b=await r.blob(),url=URL.createObjectURL(b),a=document.createElement('a');a.href=url;a.download='fingerprint_log.csv';a.click();URL.revokeObjectURL(url);}catch(e){alert(e.message)}}
 async function clearLog(){if(!confirm('Clear all temporary test logs?'))return;const r=await fetch('/logs/clear',{method:'POST',headers:adminHeaders()});if(r.ok){$('logBody').innerHTML='<tr id="empty"><td colspan="6">No scans recorded yet.</td></tr>';lastSeq=0;}};
 const kinds={1:['MATCH','match'],2:['UNKNOWN','unknown'],3:['ENROLLED','enrolled'],4:['ERROR','error']};
