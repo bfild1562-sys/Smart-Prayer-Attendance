@@ -63,10 +63,10 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 </section>
 <section class="card">
 <h2>Fingerprint enrollment</h2>
-<label for="studentIndex">Student index / admission number</label>
+<label for="studentIndex">Student fingerprint number (1–750)</label>
 <input id="studentIndex" type="text" inputmode="numeric" placeholder="Enter student's index number" autocomplete="off">
 <input id="student" type="hidden">
-<div id="studentInfo" class="notice">Enter the student's index number. Name and class will appear from the downloaded roster.</div>
+<div id="studentInfo" class="notice">Enter the student fingerprint number assigned in the Android app.</div>
 <label style="display:flex;align-items:center;gap:9px;margin-top:14px">
 <input id="secondaryToggle" type="checkbox" style="width:20px;height:20px">
 Enable secondary fingerprint (a different finger)
@@ -86,15 +86,16 @@ Enable secondary fingerprint (a different finger)
 <div class="scroll"><table><thead><tr><th>Uptime</th><th>Result</th><th>Student ID</th><th>Slot</th><th>Score</th><th>Process (ms)</th></tr></thead><tbody id="logBody"><tr id="empty"><td colspan="6">No scans recorded yet.</td></tr></tbody></table></div>
 </section>
 <section class="card"><h2>Test buzzer sounds</h2><div class="buttons"><button class="gray" onclick="testSound('capture')">Scan chirp</button><button class="gray" onclick="testSound('success')">Success</button><button class="gray" onclick="testSound('fail')">Failure</button><button class="gray" onclick="testSound('register')">Registration melody</button></div></section>
-<footer>Connect your laptop to the same phone hotspot as the ESP32. Open the ESP32 IP shown in Serial Monitor. Student logs are temporary test data.</footer>
+<footer>Connect your phone to Wi-Fi <b>SmartPrayer-Device</b> (password: <b>PrayerDevice26</b>). Open <b>http://192.168.4.1</b>. Attendance records are saved on the SD card and can be downloaded as JSONL.</footer>
 <script>
 let busy=false,lastSeq=0,fetchingLog=false,settingsLoaded=false;
-let adminKey='';
-function getAdminKey(){
- if(!adminKey)adminKey=prompt('Enter the device administration key (for enrollment/deletion):')||'';
- return adminKey;
+let deviceUser='',devicePassword='';
+function getDeviceLogin(){
+ if(!deviceUser)deviceUser=prompt('Device username (default: admin):')||'';
+ if(!devicePassword)devicePassword=prompt('Device password (shown in Serial Monitor):')||'';
+ return deviceUser!=='' && devicePassword!=='';
 }
-function adminHeaders(){return {'X-Device-Admin':getAdminKey()};}
+function adminHeaders(){getDeviceLogin();return {'X-Device-User':deviceUser,'X-Device-Password':devicePassword};}
 
 const $=id=>document.getElementById(id);
 // Android app may open this console with ?student=<internal fingerprint number>.
