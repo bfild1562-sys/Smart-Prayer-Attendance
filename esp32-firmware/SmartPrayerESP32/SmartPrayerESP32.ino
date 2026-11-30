@@ -117,8 +117,10 @@ static String matchStudentName(int number){
 }
 static bool loadConfig(){
  if(!sdOK||!lockSD())return false;
- File f=SD.open("/config.json",FILE_READ);if(!f){unlockSD();return false;}
- DeserializationError err=deserializeJson(configDoc,f);f.close();unlockSD();return !err;
+ File f=SD.open("/config.json",FILE_READ);if(!f){unlockSD();Serial.println("CONFIG: /config.json not found");return false;}
+ DeserializationError err=deserializeJson(configDoc,f);f.close();unlockSD();
+ if(err){Serial.print("CONFIG: JSON parse failed: ");Serial.println(err.c_str());return false;}
+ Serial.print("CONFIG loaded; students=");Serial.print(configDoc["students"].size());Serial.print(" schedules=");Serial.print(configDoc["schedules"].size());Serial.print(" events=");Serial.println(configDoc["events"].size());return true;
 }
 static String queueFile="/queue.jsonl";
 String recordAttendance(uint16_t slot,uint16_t confidence){
@@ -161,10 +163,11 @@ static bool isAsciiName(const String &value){
   return true;
 }
 void updateDeviceUI(){
-  if(millis()-lastDisplay<500)return;
+  if(millis()-lastDisplay<1000)return;
   lastDisplay=millis();
   if(!lockSD())return;
-  drawHeader();
+  // Keep the header static; refresh only the content area.
+  tft.fillRect(0,18,tft.width(),tft.height()-18,ST77XX_BLACK);
   if(tftResultScreen){
     if((int32_t)(millis()-tftResultUntil)>=0) tftResultScreen=false;
     else {
@@ -260,8 +263,9 @@ void initHardware(){
   tft.setRotation(1);
   drawHeader();
   sdOK=SD.begin(PIN_SD_CS,SPI,4000000);
+  if(sdOK){Serial.println("SD card: OK"); if(loadConfig()) Serial.println("SD config: loaded"); else Serial.println("SD config: missing or invalid");}
+  else Serial.println("SD card: FAILED - check FAT32 card, CS GPIO5 and wiring");
   Wire.begin(21,22);rtcOK=rtc.begin();
-  if(sdOK)loadConfig();
   if(rtcOK && rtc.lostPower())Serial.println("RTC battery/time lost. Connect Wi-Fi to sync NTP.");
 }
 static void syncRtcNTP(){
@@ -278,20 +282,23 @@ static bool cloudRequest(bool get,String endpoint,String body,String &response){
  int status;
  if(get)status=http.GET();
  else {http.addHeader("Content-Type","application/json");status=http.POST(body);}
- if(status==200)response=http.getString();
+ if(status==200){response=http.getString();Serial.println("CLOUD: request OK");}
+ else {Serial.print("CLOUD: HTTP/TLS failure code ");Serial.print(status);if(status<0){Serial.print(" ");Serial.print(http.errorToString(status));}Serial.println();}
  http.end();return status==200;
 }
 static void refreshConfig(){
- String body;if(!cloudRequest(true,"/api/v1/device/config","",body))return;
- DynamicJsonDocument fresh(196608);
- if(deserializeJson(fresh,body))return;
- if(!fresh["ok"].as<bool>())return;
- // Server wraps payload in {ok,data}; keep only the actual config.
+ Serial.println("CLOUD: requesting device configuration");
+ String body;if(!cloudRequest(true,"/api/v1/device/config","",body)){Serial.println("CLOUD: config download failed; keeping old config");return;}
+ DynamicJsonDocument fresh(196608);DeserializationError err=deserializeJson(fresh,body);
+ if(err){Serial.print("CLOUD: invalid JSON: ");Serial.println(err.c_str());return;}
+ if(!fresh["ok"].as<bool>()||fresh["data"].isNull()){Serial.println("CLOUD: server response missing valid data");return;}
  String compact;serializeJson(fresh["data"],compact);
- if(!sdOK||!lockSD())return;
- File out=SD.open("/config.tmp",FILE_WRITE);
- if(out){out.print(compact);out.flush();out.close();SD.remove("/config.json");SD.rename("/config.tmp","/config.json");}
- unlockSD();loadConfig();
+ if(!sdOK||!lockSD()){Serial.println("CLOUD: cannot save; SD unavailable/busy");return;}
+ SD.remove("/config.tmp");File out=SD.open("/config.tmp",FILE_WRITE);bool saved=false;
+ if(out){size_t n=out.print(compact);out.flush();saved=(n==compact.length());out.close();}
+ if(saved){SD.remove("/config.json");if(SD.rename("/config.tmp","/config.json"))Serial.println("CLOUD: config saved to SD");else Serial.println("CLOUD: rename failed");}
+ else {SD.remove("/config.tmp");Serial.println("CLOUD: SD write failed");}
+ unlockSD();if(saved)loadConfig();
 }
 static uint32_t readSyncPosition(){
  if(!lockSD())return 0;
@@ -330,15 +337,18 @@ static void uploadBatch(){
  }
 }
 void uploadTask(void*){
- uint32_t lastPush=0,lastConfig=0,lastNTP=0;
- for(;;){
-   if(WiFi.status()==WL_CONNECTED){
-      uint32_t now=millis();
-      if(now-lastNTP>60000UL || lastNTP==0){syncRtcNTP();lastNTP=now;}
-      if(now-lastConfig>300000UL || lastConfig==0){refreshConfig();lastConfig=now;}
-      if(now-lastPush>10000UL || lastPush==0){uploadBatch();lastPush=now;}
-   }
-   vTaskDelay(pdMS_TO_TICKS(500));
+ uint32_t lastPush=0,lastConfig=0,lastNTP=0,lastWifiLog=0,lastReconnect=0;
+ for(;;){uint32_t now=millis();
+  if(WiFi.status()==WL_CONNECTED){
+   if(now-lastWifiLog>15000UL||lastWifiLog==0){Serial.print("Wi-Fi connected; IP=");Serial.print(WiFi.localIP());Serial.print(" RSSI=");Serial.println(WiFi.RSSI());lastWifiLog=now;}
+   if(now-lastNTP>60000UL||lastNTP==0){syncRtcNTP();lastNTP=now;}
+   if(now-lastConfig>300000UL||lastConfig==0){refreshConfig();lastConfig=now;}
+   if(now-lastPush>10000UL||lastPush==0){uploadBatch();lastPush=now;}
+  }else{
+   if(now-lastWifiLog>5000UL||lastWifiLog==0){Serial.print("Wi-Fi NOT CONNECTED; status=");Serial.println((int)WiFi.status());lastWifiLog=now;}
+   if(now-lastReconnect>15000UL){Serial.println("Retrying phone hotspot");WiFi.reconnect();lastReconnect=now;}
+  }
+  vTaskDelay(pdMS_TO_TICKS(500));
  }
 }
 void beginUploadWorker(){xTaskCreatePinnedToCore(uploadTask,"UploadWorker",10000,nullptr,1,nullptr,0);}
@@ -1182,10 +1192,11 @@ void setup() {
     finish("Sensor not found. Check ESP32 GPIO16/17 and 3.3V wiring.","error");
   }
   initHardware();
-  WiFi.mode(WIFI_AP_STA);
-  if(strlen(AP_PASS)<12){Serial.println("ERROR: Set a unique AP password of at least 12 characters");}
-  else WiFi.softAP(AP_SSID,AP_PASS);
-  if (strlen(SPA_WIFI_SSID)) WiFi.begin(SPA_WIFI_SSID,SPA_WIFI_PASSWORD);
+  // Use the phone hotspot only; no ESP32 setup access point.
+  setCpuFrequencyMhz(160);WiFi.mode(WIFI_STA);WiFi.setSleep(true);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);WiFi.setAutoReconnect(true);
+  if(strlen(SPA_WIFI_SSID)){Serial.print("Connecting to phone hotspot: ");Serial.println(SPA_WIFI_SSID);WiFi.begin(SPA_WIFI_SSID,SPA_WIFI_PASSWORD);}
+  else Serial.println("Wi-Fi ERROR: hotspot SSID/password are empty in config.h");
   const char* headers[]={"X-Device-Admin"};server.collectHeaders(headers,1);
   server.on("/",HTTP_GET,[](){server.send_P(200,"text/html",PAGE);});
   server.on("/status",HTTP_GET,sendStatus);
@@ -1208,8 +1219,7 @@ void setup() {
   server.on("/beep",HTTP_POST,[](){if(adminAllowed())doBeep();});
   server.begin();
   beginUploadWorker();
-  Serial.println("SSID: " + String(AP_SSID));
-  Serial.println("Open: http://" + WiFi.softAPIP().toString());
+  Serial.println("Web console: use the ESP32 IP printed after hotspot connection; connect laptop to same hotspot.");
 }
 void loop() {
   server.handleClient();
