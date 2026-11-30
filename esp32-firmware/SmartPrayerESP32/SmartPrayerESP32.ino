@@ -1275,6 +1275,7 @@ void processState() {
   }
 }
 
+bool adminAllowed(); // used by the protected roster lookup endpoint
 void handleStudentLookup() {
   if (!adminAllowed()) return;
   String admission = server.arg("index");
