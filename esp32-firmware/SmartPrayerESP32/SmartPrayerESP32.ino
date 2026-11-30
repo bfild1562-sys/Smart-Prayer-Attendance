@@ -33,11 +33,7 @@
 #include <ArduinoJson.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
-#include <WiFiClientSecure.h>
-#include <HTTPClient.h>
-#include <time.h>
 #include <Preferences.h>
-#include "config.h"
 #include <Adafruit_Fingerprint.h>
 
 
@@ -64,90 +60,43 @@ uint8_t tftEnrollTemplate = 1;
 uint8_t tftEnrollProgress = 0;
 uint8_t tftEnrollStage = 1;
 uint32_t lastDisplay=0;
-unsigned long lastCloudSync=0;
-DynamicJsonDocument configDoc(196608);
-int nextSeq=0;
+uint32_t nextSeq=0;
+static String attendanceFile="/attendance.jsonl";
+String adminUsername;
+String adminPassword;
 uint16_t studentFromSlot(uint16_t logicalSlot);
 String recordAttendance(uint16_t slot,uint16_t confidence);
 void initHardware();
 void updateDeviceUI();
-void beginUploadWorker();
 
 static bool lockSD(){return sdMutex && xSemaphoreTake(sdMutex,pdMS_TO_TICKS(1500))==pdTRUE;}
 static void unlockSD(){xSemaphoreGive(sdMutex);}
-static String localDay(uint32_t utc){
-  DateTime local(utc+19800);char buf[11];snprintf(buf,sizeof(buf),"%04d-%02d-%02d",local.year(),local.month(),local.day());return String(buf);
-}
-static int localMinute(uint32_t utc){DateTime t(utc+19800);return t.hour()*60+t.minute();}
-static int timeMinute(const String &s){if(s.length()!=5)return -1;return s.substring(0,2).toInt()*60+s.substring(3).toInt();}
-static String findStudentGroup(int number){
- JsonArray students=configDoc["students"].as<JsonArray>();
- for(JsonObject s:students)if(s["fingerprint_number"].as<int>()==number)return s["group_name"].as<String>();
- return "";
-}
-static String findWindow(uint32_t utc,int number=0){
-  if(configDoc.size()==0)return "NO_CONFIG";
-  int nowm=localMinute(utc);String day=localDay(utc);String result="CLOSED";int active=0;
-  JsonArray schedules=configDoc["schedules"].as<JsonArray>();
-  for(JsonObject p:schedules){
-    String from=p["opens"].as<String>(),until=p["deadline"].as<String>();
-    if(from.isEmpty()||until.isEmpty())continue;
-    int st=timeMinute(from),normal=timeMinute(until),closing=normal+p["late_minutes"].as<int>();
-    if(st<=nowm&&nowm<=closing){active++;result=nowm<=normal?"PRESENT":"RED_MARK";}
-  }
-  JsonArray evs=configDoc["events"].as<JsonArray>();
-  for(JsonObject e:evs){
-    String d=e["event_date"].as<String>();if(d!=day)continue;
-    String group=e["group_name"].as<String>();
-    if(group.length() && (number==0 || group!=findStudentGroup(number)))continue;
-    int st=timeMinute(e["opens"].as<String>()),normal=timeMinute(e["deadline"].as<String>()),closing=normal+e["late_minutes"].as<int>();
-    if(st<=nowm&&nowm<=closing){active++;result=nowm<=normal?"PRESENT":"RED_MARK";}
-  }
-  return active>1?"MULTIPLE_OPEN_SESSIONS":active==0?"CLOSED":result;
-}
-static String matchStudentAdmission(int number){
-  JsonArray students=configDoc["students"].as<JsonArray>();
-  for(JsonObject s:students)if(s["fingerprint_number"].as<int>()==number)return s["admission"].as<String>();
-  return "";
-}
-static String matchStudentName(int number){
-  JsonArray students=configDoc["students"].as<JsonArray>();
-  for(JsonObject s:students)if(s["fingerprint_number"].as<int>()==number)return s["name"].as<String>();
-  return "Student " + String(number);
-}
-static bool loadConfig(){
- if(!sdOK||!lockSD())return false;
- File f=SD.open("/config.json",FILE_READ);if(!f){unlockSD();Serial.println("CONFIG: /config.json not found");return false;}
- DeserializationError err=deserializeJson(configDoc,f);f.close();unlockSD();
- if(err){Serial.print("CONFIG: JSON parse failed: ");Serial.println(err.c_str());return false;}
- Serial.print("CONFIG loaded; students=");Serial.print(configDoc["students"].size());Serial.print(" schedules=");Serial.print(configDoc["schedules"].size());Serial.print(" events=");Serial.println(configDoc["events"].size());return true;
-}
-static String queueFile="/queue.jsonl";
+static String matchStudentAdmission(int number){ return String(number); }
+static String matchStudentName(int number){ return "Student " + String(number); }
+
 String recordAttendance(uint16_t slot,uint16_t confidence){
-  if(!rtcOK||rtc.lostPower())return "RTC NOT SET";
-  uint32_t utc=rtc.now().unixtime();if(utc<1760000000UL)return "INVALID RTC";
-  uint16_t studentNumber=studentFromSlot(slot);
-  lastAdmission=matchStudentAdmission(studentNumber);
-  lastStudentName=matchStudentName(studentNumber);
-  String phase=findWindow(utc,studentNumber);
-  if(phase!="PRESENT"&&phase!="RED_MARK"){
-    lastMark=lastAdmission+" "+lastStudentName+" "+phase;
-    return phase;
-  }
   if(!sdOK)return "SD ERROR";
-  StaticJsonDocument<300> doc;
-  doc["event_id"]=String(SPA_DEVICE_ID)+"-"+String(utc)+"-"+String(slot)+"-"+String(++nextSeq);
-  doc["slot"]=slot;doc["confidence"]=confidence;
-  doc["at_ms"]=(uint64_t)utc*1000ULL;
-  String line;serializeJson(doc,line);
+  const uint16_t studentNumber=studentFromSlot(slot);
+  const uint32_t unixTime=(rtcOK && !rtc.lostPower()) ? rtc.now().unixtime() : 0;
+  StaticJsonDocument<384> doc;
+  doc["sequence"]=++nextSeq;
+  doc["student_id"]=studentNumber;
+  doc["slot"]=slot;
+  doc["confidence"]=confidence;
+  doc["timestamp_ms"]=unixTime ? (uint64_t)unixTime*1000ULL : 0;
+  doc["uptime_ms"]=millis();
+  doc["device_id"]=String((uint32_t)(ESP.getEfuseMac() & 0xFFFFFFFFULL),HEX);
+  String line; serializeJson(doc,line); line += '\\n';
   if(!lockSD())return "SD BUSY";
-  File file=SD.open(queueFile,FILE_APPEND);
+  File file=SD.open(attendanceFile,FILE_APPEND);
   if(!file){unlockSD();return "SD WRITE ERROR";}
-  line += '\n';
-  size_t n=file.print(line);file.flush();file.close();unlockSD();
-  if(n!=line.length())return "SD WRITE INCOMPLETE";
-  lastMark=lastAdmission+" "+lastStudentName+" "+phase;
-  return phase;
+  const size_t written=file.print(line);
+  file.flush(); file.close(); unlockSD();
+  if(written!=line.length())return "SD WRITE INCOMPLETE";
+  lastAdmission=String(studentNumber);
+  lastStudentName=matchStudentName(studentNumber);
+  lastMark="RECORDED";
+  return "RECORDED";
 }
 static void drawHeader(){
   tft.fillScreen(ST77XX_BLACK);
@@ -225,13 +174,13 @@ void updateDeviceUI(){
   tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
   tft.setTextSize(2);tft.setCursor(24,23);tft.print(clockText);
 
-  String phase=findWindow(unixTime);
+  String phase="LOCAL MODE";
   uint16_t phaseColor=phase=="PRESENT"?ST77XX_GREEN:phase=="RED_MARK"?ST77XX_RED:ST77XX_YELLOW;
   tft.setTextColor(phaseColor,ST77XX_BLACK);
   tft.setTextSize(2);tft.setCursor(8,47);tft.print(phase.substring(0,12));
 
   tft.setTextColor(ST77XX_CYAN,ST77XX_BLACK);
-  tft.setTextSize(1);tft.setCursor(8,72);tft.print("ADMISSION / INDEX NO.");
+  tft.setTextSize(1);tft.setCursor(8,72);tft.print("STUDENT ID");
   tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
   tft.setTextSize(3);tft.setCursor(8,84);tft.print(lastAdmission.substring(0,8));
   tft.setTextSize(1);tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
@@ -263,101 +212,17 @@ void initHardware(){
   tft.setRotation(1);
   drawHeader();
   sdOK=SD.begin(PIN_SD_CS,SPI,4000000);
-  if(sdOK){Serial.println("SD card: OK"); if(loadConfig()) Serial.println("SD config: loaded"); else Serial.println("SD config: missing or invalid");}
+  if(sdOK){Serial.println("SD card: OK"); if(!SD.exists("/attendance.jsonl")){File f=SD.open("/attendance.jsonl",FILE_WRITE);if(f)f.close();}}
   else Serial.println("SD card: FAILED - check FAT32 card, CS GPIO5 and wiring");
   Wire.begin(21,22);rtcOK=rtc.begin();
   if(rtcOK && rtc.lostPower())Serial.println("RTC battery/time lost. Connect Wi-Fi to sync NTP.");
 }
-static void syncRtcNTP(){
- if(!rtcOK||WiFi.status()!=WL_CONNECTED)return;
- configTime(0,0,"pool.ntp.org","time.google.com");
- time_t n=time(nullptr);if(n>1760000000)rtc.adjust(DateTime((uint32_t)n));
-}
-static bool cloudRequest(bool get,String endpoint,String body,String &response){
- if(WiFi.status()!=WL_CONNECTED || !strlen(SPA_API_URL) || !strlen(SPA_DEVICE_KEY) || !strlen(SPA_ROOT_CA))return false;
- WiFiClientSecure client;client.setCACert(SPA_ROOT_CA);
- HTTPClient http;String url=String(SPA_API_URL)+endpoint;
- if(!http.begin(client,url))return false;
- http.setTimeout(8000);http.addHeader("Authorization",String("Device ")+SPA_DEVICE_KEY);
- int status;
- if(get)status=http.GET();
- else {http.addHeader("Content-Type","application/json");status=http.POST(body);}
- if(status==200){response=http.getString();Serial.println("CLOUD: request OK");}
- else {Serial.print("CLOUD: HTTP/TLS failure code ");Serial.print(status);if(status<0){Serial.print(" ");Serial.print(http.errorToString(status));}Serial.println();}
- http.end();return status==200;
-}
-static void refreshConfig(){
- Serial.println("CLOUD: requesting device configuration");
- String body;if(!cloudRequest(true,"/api/v1/device/config","",body)){Serial.println("CLOUD: config download failed; keeping old config");return;}
- DynamicJsonDocument fresh(196608);DeserializationError err=deserializeJson(fresh,body);
- if(err){Serial.print("CLOUD: invalid JSON: ");Serial.println(err.c_str());return;}
- if(!fresh["ok"].as<bool>()||fresh["data"].isNull()){Serial.println("CLOUD: server response missing valid data");return;}
- String compact;serializeJson(fresh["data"],compact);
- if(!sdOK||!lockSD()){Serial.println("CLOUD: cannot save; SD unavailable/busy");return;}
- SD.remove("/config.tmp");File out=SD.open("/config.tmp",FILE_WRITE);bool saved=false;
- if(out){size_t n=out.print(compact);out.flush();saved=(n==compact.length());out.close();}
- if(saved){SD.remove("/config.json");if(SD.rename("/config.tmp","/config.json"))Serial.println("CLOUD: config saved to SD");else Serial.println("CLOUD: rename failed");}
- else {SD.remove("/config.tmp");Serial.println("CLOUD: SD write failed");}
- unlockSD();if(saved)loadConfig();
-}
-static uint32_t readSyncPosition(){
- if(!lockSD())return 0;
- File f=SD.open("/sync.pos",FILE_READ);uint32_t val=f?(uint32_t)f.parseInt():0;if(f)f.close();unlockSD();return val;
-}
-static void storeSyncPosition(uint32_t pos){
- if(!lockSD())return;
- File f=SD.open("/sync.tmp",FILE_WRITE);
- if(f){f.print(pos);f.flush();f.close();SD.remove("/sync.pos");SD.rename("/sync.tmp","/sync.pos");}
- unlockSD();
-}
-static void uploadBatch(){
- if(!sdOK||WiFi.status()!=WL_CONNECTED)return;
- uint32_t start=readSyncPosition();
- if(!lockSD())return;
- File f=SD.open(queueFile,FILE_READ);
- if(!f){unlockSD();return;}
- if(start>(uint32_t)f.size())start=0;
- f.seek(start);
- DynamicJsonDocument batch(8192);JsonArray events=batch.createNestedArray("events");
- uint32_t next=start;
- while(f.available() && events.size()<20){
-   String row=f.readStringUntil('\n');
-   // Older journals used println(), which leaves a carriage return after readStringUntil().
-   row.trim();
-   if(!row.endsWith("}"))break;
-   StaticJsonDocument<400> obj;if(deserializeJson(obj,row))break;
-   events.add(obj.as<JsonObject>());next=f.position();
- }
- f.close();unlockSD();
- if(events.size()==0)return;
- String json,resp;serializeJson(batch,json);
- if(cloudRequest(false,"/api/v1/device/scans",json,resp)){
-   DynamicJsonDocument ack(8192);
-   if(deserializeJson(ack,resp)==DeserializationError::Ok && ack["ok"].as<bool>())storeSyncPosition(next);
- }
-}
-void uploadTask(void*){
- uint32_t lastPush=0,lastConfig=0,lastNTP=0,lastWifiLog=0,lastReconnect=0;
- for(;;){uint32_t now=millis();
-  if(WiFi.status()==WL_CONNECTED){
-   if(now-lastWifiLog>15000UL||lastWifiLog==0){Serial.print("Wi-Fi connected; IP=");Serial.print(WiFi.localIP());Serial.print(" RSSI=");Serial.println(WiFi.RSSI());lastWifiLog=now;}
-   if(now-lastNTP>60000UL||lastNTP==0){syncRtcNTP();lastNTP=now;}
-   if(now-lastConfig>300000UL||lastConfig==0){refreshConfig();lastConfig=now;}
-   if(now-lastPush>10000UL||lastPush==0){uploadBatch();lastPush=now;}
-  }else{
-   if(now-lastWifiLog>5000UL||lastWifiLog==0){Serial.print("Wi-Fi NOT CONNECTED; status=");Serial.println((int)WiFi.status());lastWifiLog=now;}
-   if(now-lastReconnect>15000UL){Serial.println("Retrying phone hotspot");WiFi.reconnect();lastReconnect=now;}
-  }
-  vTaskDelay(pdMS_TO_TICKS(500));
- }
-}
-void beginUploadWorker(){xTaskCreatePinnedToCore(uploadTask,"UploadWorker",10000,nullptr,1,nullptr,0);}
 HardwareSerial fpSerial(2); // UART2: GPIO16 RX, GPIO17 TX
 Adafruit_Fingerprint finger(&fpSerial);
 WebServer server(80);
 
-const char *AP_SSID = SPA_AP_SSID;
-const char *AP_PASS = SPA_AP_PASSWORD;
+const char *AP_SSID = "SmartPrayer-Device";
+const char *AP_PASS = "PrayerDevice26";
 const uint16_t MAX_STUDENTS = 750;
 const uint16_t LOGICAL_SLOT_COUNT = 1500;
 const uint8_t SCANS_PER_TEMPLATE = 6;
@@ -1008,14 +873,11 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
       if (rapidMode) rapidMatches++;
       appendLog(1, matchedStudent, logicalSlot, score, searchMs);
       String mark=recordAttendance(logicalSlot,score);
-      if(mark=="PRESENT"){
-        waitForNextFinger("PRESENT: Student " + String(matchedStudent) + " (logical slot " + String(logicalSlot) + ").", "ok");
+      if(mark=="RECORDED"){
+        waitForNextFinger("RECORDED: Student " + String(matchedStudent) + " (slot " + String(logicalSlot) + ").", "ok");
         playSound(1);
-      }else if(mark=="RED_MARK"){
-        waitForNextFinger("RED MARK: Student " + String(matchedStudent) + " (logical slot " + String(logicalSlot) + ").", "error");
-        playSound(5);
       }else{
-        waitForNextFinger("NO ATTENDANCE SAVED: " + mark, "error");
+        waitForNextFinger("MATCHED, BUT NOT SAVED: " + mark, "error");
         playSound(2);
       }
     } else {
@@ -1139,41 +1001,43 @@ void processState() {
   }
 }
 
-bool adminAllowed(); // used by the protected roster lookup endpoint
+bool adminAllowed();
 void handleStudentLookup() {
-  if (!adminAllowed()) return;
-  String admission = server.arg("index");
-  String internal = server.arg("student_id");
-  JsonArray students = configDoc["students"].as<JsonArray>();
-  for (JsonObject st : students) {
-    String adm = st["admission"].as<String>();
-    int fp = st["fingerprint_number"].as<int>();
-    bool found = (!admission.isEmpty() && adm == admission) ||
-                 (!internal.isEmpty() && fp == internal.toInt());
-    if (!found) continue;
-    StaticJsonDocument<512> doc;
-    doc["ok"] = true;
-    JsonObject item = doc.createNestedObject("student");
-    item["fingerprint_number"] = fp;
-    item["admission"] = adm;
-    item["name"] = st["name"].as<String>();
-    item["group_name"] = st["group_name"].as<String>();
-    String out; serializeJson(doc, out);
-    server.send(200, "application/json", out); return;
-  }
-  server.send(404, "application/json", "{\"ok\":false,\"error\":\"Student not found in the downloaded roster.\"}");
+  if(!adminAllowed())return;
+  String value=server.arg("student_id");
+  if(value.isEmpty())value=server.arg("index");
+  if(value.length()<1||value.length()>3){server.send(400,"application/json","{\\"ok\\":false,\\"error\\":\\"Enter a student fingerprint number from 1 to 750.\\"}");return;}
+  for(size_t i=0;i<value.length();i++)if(value[i]<'0'||value[i]>'9'){server.send(400,"application/json","{\\"ok\\":false,\\"error\\":\\"Student number must be numeric.\\"}");return;}
+  int id=value.toInt();
+  if(id<1||id>750){server.send(404,"application/json","{\\"ok\\":false,\\"error\\":\\"Student number must be 1 to 750.\\"}");return;}
+  StaticJsonDocument<256> doc;
+  doc["ok"]=true; JsonObject item=doc.createNestedObject("student");
+  item["fingerprint_number"]=id; item["admission"]=String(id);
+  item["name"]="Student "+String(id); item["group_name"]="Roster is managed in the Android app";
+  String out;serializeJson(doc,out);server.send(200,"application/json",out);
 }
 
-bool adminAllowed(); // forward declaration for the roster lookup handler
 bool adminAllowed(){
-  if(strlen(SPA_ADMIN_KEY)<16){server.send(503,"text/plain","Configure a strong SPA_ADMIN_KEY first.");return false;}
-  const String received=server.header("X-Device-Admin");
-  if(received.length()!=strlen(SPA_ADMIN_KEY)){server.send(403,"text/plain","Staff device key required.");return false;}
-  uint8_t mismatch=0;
-  for(size_t i=0;i<received.length();i++)mismatch|=(received[i] ^ SPA_ADMIN_KEY[i]);
-  if(mismatch){server.send(403,"text/plain","Incorrect device administration key.");return false;}
+  const String user=server.header("X-Device-User");
+  const String pass=server.header("X-Device-Password");
+  if(user!=adminUsername || pass!=adminPassword){
+    server.send(401,"application/json","{\\"ok\\":false,\\"error\\":\\"Device username or password is incorrect.\\"}");
+    return false;
+  }
   return true;
 }
+
+void handleAttendanceFile(){
+  if(!adminAllowed())return;
+  if(!sdOK){server.send(503,"text/plain","SD card unavailable.");return;}
+  if(!lockSD()){server.send(503,"text/plain","SD card busy.");return;}
+  File f=SD.open(attendanceFile,FILE_READ);
+  if(!f){unlockSD();server.send(404,"text/plain","No attendance records yet.");return;}
+  server.sendHeader("Content-Disposition","attachment; filename=attendance.jsonl");
+  server.streamFile(f,"application/x-ndjson");
+  f.close();unlockSD();
+}
+
 void setup() {
   pinMode(BUZZER_PIN, OUTPUT);
   buzzerOff();
@@ -1192,12 +1056,29 @@ void setup() {
     finish("Sensor not found. Check ESP32 GPIO16/17 and 3.3V wiring.","error");
   }
   initHardware();
-  // Use the phone hotspot only; no ESP32 setup access point.
-  setCpuFrequencyMhz(160);WiFi.mode(WIFI_STA);WiFi.setSleep(true);
-  WiFi.setTxPower(WIFI_POWER_8_5dBm);WiFi.setAutoReconnect(true);
-  if(strlen(SPA_WIFI_SSID)){Serial.print("Connecting to phone hotspot: ");Serial.println(SPA_WIFI_SSID);WiFi.begin(SPA_WIFI_SSID,SPA_WIFI_PASSWORD);}
-  else Serial.println("Wi-Fi ERROR: hotspot SSID/password are empty in config.h");
-  const char* headers[]={"X-Device-Admin"};server.collectHeaders(headers,1);
+  // Standalone local device network: no router, hotspot client mode or cloud connection.
+  setCpuFrequencyMhz(160);
+  WiFi.mode(WIFI_AP);
+  WiFi.setSleep(true);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0));
+  WiFi.softAP(AP_SSID,AP_PASS,6,false,2);
+  adminUsername=devicePrefs.getString("admin_user","admin");
+  adminPassword=devicePrefs.getString("admin_pass","");
+  if(adminPassword.isEmpty()){
+    char generated[9];snprintf(generated,sizeof(generated),"%08lu",(unsigned long)(esp_random()%100000000UL));
+    adminPassword=generated;
+    devicePrefs.putString("admin_pass",adminPassword);
+    devicePrefs.putString("admin_user","admin");
+    adminUsername="admin";
+  }
+  Serial.println("LOCAL DEVICE WI-FI READY");
+  Serial.print("Wi-Fi name: ");Serial.println(AP_SSID);
+  Serial.print("Wi-Fi password: ");Serial.println(AP_PASS);
+  Serial.println("Open http://192.168.4.1");
+  Serial.print("Device username: ");Serial.println(adminUsername);
+  Serial.print("Device password: ");Serial.println(adminPassword);
+  const char* headers[]={"X-Device-User","X-Device-Password"};server.collectHeaders(headers,2);
   server.on("/",HTTP_GET,[](){server.send_P(200,"text/html",PAGE);});
   server.on("/status",HTTP_GET,sendStatus);
   server.on("/student-lookup",HTTP_GET,handleStudentLookup);
@@ -1212,14 +1093,16 @@ void setup() {
   server.on("/rapid/start",HTTP_POST,[](){if(adminAllowed())doRapidStart();});
   server.on("/rapid/stop",HTTP_POST,[](){if(adminAllowed())doRapidStop();});
   server.on("/logs",HTTP_GET,handleLogs);
+  server.on("/attendance.jsonl",HTTP_GET,handleAttendanceFile);
+  server.on("/api/attendance",HTTP_GET,handleAttendanceFile);
+  server.on("/time",HTTP_POST,[](){if(!adminAllowed())return;uint32_t t=(uint32_t)server.arg("unix").toInt();if(!rtcOK||t<1760000000UL){server.send(400,"text/plain","RTC unavailable or invalid Unix time.");return;}rtc.adjust(DateTime(t));server.send(200,"application/json","{\\"ok\\":true}");});
   server.on("/logs.csv",HTTP_GET,[](){if(adminAllowed())handleCsv();});
   server.on("/logs/clear",HTTP_POST,[](){if(adminAllowed())clearLogs();});
   server.on("/delete",HTTP_POST,[](){if(adminAllowed())doDelete();});
   server.on("/cancel",HTTP_POST,[](){if(adminAllowed())doCancel();});
   server.on("/beep",HTTP_POST,[](){if(adminAllowed())doBeep();});
   server.begin();
-  beginUploadWorker();
-  Serial.println("Web console: use the ESP32 IP printed after hotspot connection; connect laptop to same hotspot.");
+  Serial.println("Web console ready at http://192.168.4.1");
 }
 void loop() {
   server.handleClient();
