@@ -37,10 +37,10 @@ function layout(name,subtitle,content){
 function access(mode='login'){
  clearTicker();page=mode;auth=api('state');if(auth.unlocked){refreshData();dashboard();return;}
  const signup=mode==='signup';let bootstrap=auth.first;
- root.innerHTML=`<div class="auth-bg"><div class="auth-top"><div class="eyebrow" style="color:#bbd5f7">STAFF ONLY</div><h1><img class="brand-icon" src="mosque.png" alt=""> Smart Prayer Attendance</h1><p>Secure local access to prayer attendance and student records.</p></div><div class="auth-card"><h2>${signup?(bootstrap?'Create administrator':'Staff registration'):'Staff login'}</h2><p>${signup?(bootstrap?'Set up the first administrator on this device.':'Ask your administrator for a one-time invitation code.'):'Sign in with your username and password.'}</p><form id="${signup?'signup':'login'}">`+
+ root.innerHTML=`<div class="auth-bg"><div class="auth-top"><div class="eyebrow" style="color:#bbd5f7">STAFF ONLY</div><h1><img class="brand-icon" src="mosque.png" alt=""> Smart Prayer Attendance</h1><p>Secure local access to prayer attendance and student records.</p></div><div class="auth-card"><h2>${signup?'Staff registration':'Staff login'}</h2><p>${signup?'Create your staff username. All staff use the same institution password.':'Sign in with your staff username and the shared institution password.'}</p><form id="${signup?'signup':'login'}">`+
  field('Username','username','','text','maxlength="60" autocomplete="username" autocapitalize="none"')+
  field('Password','password','','password',`minlength="${signup?8:1}" maxlength="128" autocomplete="${signup?'new-password':'current-password'}"`)+
- (signup?field('Confirm password','confirm','','password','minlength="8" maxlength="128"')+(bootstrap?'':field('Staff invitation code','invite','','text','required autocomplete="off"')):'<label class="remember"><input type="checkbox" name="remember"> Keep me signed in on this device</label>')+
+ (signup?field('Confirm password','confirm','','password','minlength="8" maxlength="128"'):'<label class="remember"><input type="checkbox" name="remember"> Keep me signed in on this device</label>')+
  `<button class="btn wide" type="submit">${signup?'Create staff account':'Log in'}</button></form><div class="auth-foot"><button data-act="${signup?'login-page':'signup-page'}">${signup?'Back to login':'Register with invitation'}</button></div></div></div>`;
 }
 function phase(s,now=clockNow()){
@@ -69,13 +69,22 @@ function dashboard(){
 let studentQuery='',studentGroup='';
 function students(){
  refreshData();layout('students','Add, search and manage student records stored on this phone.',
- `<div class="buttons" style="margin-bottom:15px">${auth.admin?button('+ Add student','student-add'):''}${button('Import CSV','import',{style:'secondary'})}${button('Export CSV','export',{style:'secondary'})}${auth.admin?button('Repair Arabic classes','repair-classes',{style:'secondary'}):''}</div>`+
- (auth.admin?`<div class="card soft"><strong>Fingerprint registration</strong><p>Connect this phone to the ESP32 fingerprint Wi-Fi first. Then use Register fingerprint beside a student. The updated ESP32 firmware checks the sensor's native slot index before enrolling, so an occupied or unreadable fingerprint slot is never overwritten. If the sensor reports a slot-check error, update the ESP32 firmware before trying again.</p></div>`:'')+
+ `<div class="buttons" style="margin-bottom:15px">${auth.admin?button('+ Add student','student-add'):''}${auth.admin?button('Rapid fingerprint registration','fingerprint-register',{style:'secondary'}):''}${button('Import CSV','import',{style:'secondary'})}${button('Export CSV','export',{style:'secondary'})}${auth.admin?button('Repair Arabic classes','repair-classes',{style:'secondary'}):''}</div>`+
+ (auth.admin?`<div class="card soft"><strong>Fingerprint registration</strong><p>The app can request the ESP32 Wi-Fi connection for you. Enter a student's index number in Rapid fingerprint registration. Six captures create each template; the second finger is optional.</p></div>`:'')+
  `<div class="card"><div class="form-grid">${field('Search name or admission','student_search',studentQuery,'search','placeholder="Search 750 students"')}${selectField('Class / group','student_group',[{value:'',label:'All groups'},...[...new Set(people.map(p=>p.group_name))].sort().map(g=>({value:g,label:g}))],studentGroup)}</div><div id="student-list"></div></div>`);
  document.querySelector('[name=student_search]').oninput=e=>{studentQuery=e.target.value;drawStudents();};document.querySelector('[name=student_group]').onchange=e=>{studentGroup=e.target.value;drawStudents();};drawStudents();
 }
 function drawStudents(){let box=document.querySelector('#student-list');if(!box)return;let q=studentQuery.trim().toLowerCase(),rows=people.filter(p=>(!studentGroup||p.group_name===studentGroup)&&(!q||[p.name,p.admission,p.group_name].some(v=>v.toLowerCase().includes(q))));
- box.innerHTML=`<small>${rows.length} of ${people.length} students</small>`+(rows.length?rows.slice(0,750).map(p=>`<div class="list-item row between"><div><div class="item-title">${esc(p.name)}</div><small>${esc(p.admission)} · ${esc(p.group_name)} · ${p.active?'Active':'Inactive'}${p.fingerprint_number?' · Fingerprint #'+p.fingerprint_number:''}</small></div>${auth.admin?`<div class="buttons">${button('Register fingerprint','fingerprint-open',{id:p.id,style:'secondary',small:true})}${button('Edit','student-edit',{id:p.id,style:'secondary',small:true})}</div>`:''}</div>`).join(''):empty('No students match this search.'))+(rows.length>750?'<small>Showing first 750. Narrow the search to find others.</small>':'');
+ box.innerHTML=`<small>${rows.length} of ${people.length} students</small>`+(rows.length?rows.slice(0,750).map(p=>`<div class="list-item row between"><div><div class="item-title">${esc(p.name)}</div><small>${esc(p.admission)} · ${esc(p.group_name)} · ${p.active?'Active':'Inactive'}${p.fingerprint_number?' · Fingerprint #'+p.fingerprint_number:''}</small></div>${auth.admin?`<div class="buttons">${button('Register fingerprint','fingerprint-open',{id:p.id,style:'secondary',small:true})}${p.fingerprint_number?button('Remove fingerprints','fingerprint-remove',{id:p.id,style:'secondary',small:true}):''}${button('Edit','student-edit',{id:p.id,style:'secondary',small:true})}</div>`:''}</div>`).join(''):empty('No students match this search.'))+(rows.length>750?'<small>Showing first 750. Narrow the search to find others.</small>':'');
+}
+function fingerprintRegistration(admission=''){
+ const content='<div class="card"><h2>Rapid fingerprint registration</h2><form id="fingerprint-registration-form">'+
+ field('Student index / admission number','admission',admission,'text','required maxlength="60" autocomplete="off"')+
+ '<label class="field row" style="gap:10px;align-items:center"><input type="checkbox" name="secondary" style="width:20px;height:20px"> Register a second finger (different finger)</label>'+
+ '<p class="footer-note">Each finger uses six accepted captures. The second slot is optional. Existing fingerprints are never overwritten.</p>'+
+ '<button class="btn wide" type="submit">Start fingerprint sampling</button></form>'+
+ '<div class="footer-note">After starting, follow the PLACE FINGER / REMOVE FINGER prompts. For two fingers, the sensor waits for the first finger to be removed before asking for the other finger.</div></div>';
+ layout('students','Rapid fingerprint registration. Enter the student index number, choose the second-finger option, then start.',content);
 }
 function studentEditor(p={}){
  editStudent=p;layout('students',p.id?'Edit student':'Create student',`<div class="card"><form id="student-save"><h2>${p.id?'Edit':'Add'} student</h2><div class="form-grid">${field('Full name','name',p.name||'','text','maxlength="120"')}${field('Admission number','admission',p.admission||'','text','maxlength="60"')}${field('Class / group','group_name',p.group_name||'','text','maxlength="80"')}${field('Internal fingerprint number (auto if blank)','fingerprint_number',p.fingerprint_number??'','number','min="1" max="750"')}${field('Enrollment date','enrolled',p.enrolled||today(),'date')}${selectField('Status','active',[{label:'Active',value:'1'},{label:'Inactive',value:'0'}],p.active===false?'0':'1')}</div><div class="buttons"><button class="btn" type="submit">Save student</button>${button('Cancel','students',{style:'secondary'})}</div></form></div>`);
@@ -181,11 +190,10 @@ function settings(){
  layout('settings','Local storage, encrypted backup and device configuration.',
  '<div class="card"><h2>Application</h2><div class="list-item row between"><div><strong>Android attendance app v4.3.2</strong><br><small>Package: '+esc(signing.package||'lk.skilltech.prayer')+'</small></div><span class="pill ok">Local database</span></div><div class="list-item"><strong>Students</strong><br><small>'+people.length+' stored in this phone\'s SQLite database</small></div><div class="list-item"><strong>Android signing SHA-1</strong><br><small style="overflow-wrap:anywhere">'+esc(signing.sha1||'Unavailable')+'</small></div><div class="buttons" style="margin-top:12px">'+button('Export students','export',{style:'secondary'})+button('Sign out','logout',{style:'subtle'})+'</div></div>'+
 
- '<div class="card"><h2>ESP32 local fingerprint device</h2><p>Connect this phone to <strong>SmartPrayer-Device</strong> Wi-Fi first. This device works locally and does not use Railway.</p>'+
- '<form id="device-connect-form"><div class="form-grid">'+field('Device administrator username','username','admin','text','required autocomplete="username"')+field('Device administrator password','password','','password','required autocomplete="current-password"')+'</div><button class="btn wide" type="submit">Connect and synchronize device clock</button></form>'+
- '<div class="footer-note">The Wi-Fi password is not the administrator password. Find the administrator password in Arduino IDE Serial Monitor at 115200 baud after the ESP32 starts. It is generated once and saved on the ESP32.</div>'+
+ '<div class="card"><h2>ESP32 local fingerprint device</h2><p>The app has the device Wi-Fi and administrator login saved. Tap once and approve the Android connection prompt if it appears. No password typing is needed.</p>'+
+ '<div class="buttons"><button type="button" class="btn wide" data-act="device-connect-auto">Connect to ESP32 automatically</button></div>'+
+ '<div class="footer-note">Device login is built in. Android may ask permission to join SmartPrayer-Device because Android controls Wi-Fi switching.</div>'+
  '<div class="buttons" style="margin-top:12px">'+button('Check sensor status','device-status',{style:'secondary'})+button('Start attendance scanning','device-scan-start')+button('Stop attendance scanning','device-scan-stop',{style:'secondary'})+button('Import saved attendance','device-import')+'</div>'+
- '<label class="field" style="margin-top:12px"><input id="device-secondary" type="checkbox"> Enable optional second (different) finger slot for each student</label>'+
  '<div class="footer-note">Imports are duplicate-safe. Existing manual attendance is never overwritten. Fingerprint templates stay inside the R503Pro sensor.</div></div>'+
  '<div class="card"><h2>Phone Google Drive backup</h2><p>This backs up the records stored on THIS phone to the Google account selected during authorization. It is separate from institution-server synchronization.</p>'+
  '<div class="list-item"><strong>Last test upload:</strong><br><small>'+testTime+'</small></div>'+
@@ -218,14 +226,9 @@ document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b)
  case 'student-edit':if(auth.admin)studentEditor(people.find(p=>p.id===id));break;
  case 'import':case'export':api(action);showToast('Choose a file using the Android document picker.');break;
  case 'repair-classes':if(!auth.admin)throw Error('Administrator access required.');api('repairClasses');showToast('Choose the original student CSV. Only class names will be repaired.');break;
- case 'fingerprint-open':{
-   if(!auth.admin)throw Error('Administrator access required.');
-   const student=people.find(p=>p.id===id);
-   if(!student||!student.fingerprint_number)throw Error('Save this student and assign a fingerprint number first.');
-   api('deviceEnroll',{number:Number(student.fingerprint_number)});
-   showToast('Fingerprint enrollment started for '+student.name+'. Follow the six-sample prompts on the sensor/TFT.');
-   break;
- }
+ case 'fingerprint-register':fingerprintRegistration();break;
+ case 'fingerprint-open':{const student=people.find(p=>p.id===id);if(!student)throw Error('Student not found.');fingerprintRegistration(student.admission);break;}
+ case 'fingerprint-remove':{const student=people.find(p=>p.id===id);if(!student||!student.fingerprint_number)throw Error('Student has no assigned fingerprint number.');if(!confirm('Remove BOTH fingerprint slots for '+student.name+' ('+student.admission+')? This cannot be undone.'))break;api('deviceDelete',{admission:student.admission});showToast('Fingerprint slots removed for '+student.name+'.');break;}
  case 'attendance-export':api('attendanceExport',{from:reportMonth+'-01',to:(()=>{let [y,m]=reportMonth.split('-').map(Number);return reportMonth+'-'+pad(new Date(y,m,0).getDate());})()});showToast('Choose a destination for the attendance CSV.');break;
  case 'logs':logs();break;
  case 'event-edit':editEvent=events.find(x=>x.id===id);eventPage();break;
@@ -235,13 +238,13 @@ document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b)
  case 'invite-revoke':if(confirm('Revoke this invitation?')){api('inviteRevoke',{id});staffPage();}break;
  case 'staff-toggle':{let found=api('staffList').find(s=>s.id===id);if(found&&confirm(`${found.approved?'Disable':'Enable'} ${found.username}?`)){api('staffAccess',{id,active:!found.approved});staffPage();}break;}
  } }catch(err){showToast(err.message);}return;}
- if(e.target&&e.target.id==='device-secondary'&&e.target.type==='checkbox'){try{api('deviceSecondary',{enabled:e.target.checked});showToast('Second fingerprint slot '+(e.target.checked?'enabled':'disabled')+'.');}catch(err){e.target.checked=!e.target.checked;showToast(err.message);}return;}
+
  const shift=e.target.closest('[data-shift],[data-shift-custom]');if(shift){let form=shift.closest('form');if(!form)return;let amt=shift.hasAttribute('data-shift-custom')?Number(form.elements.namedItem('shift_minutes').value):Number(shift.dataset.shift);if(!Number.isInteger(amt)||amt>120||amt< -120||amt===0){showToast('Enter a non-zero shift between -120 and 120 minutes.');return;}let inputNames=['opens','deadline','ends'];let fields=inputNames.map(n=>form.elements.namedItem(n));if(fields.some(x=>!x.value)){showToast('First enter all three times.');return;}fields.forEach(x=>x.value=toHHMM(toMin(x.value)+amt));showToast(`${amt>0?'+':''}${amt} minutes previewed. Press Save to keep it.`);}
 });
 document.addEventListener('submit',e=>{e.preventDefault();let form=e.target,d=Object.fromEntries(new FormData(form));try{switch(form.id){
  case 'login':api('login',{...d,remember:d.remember==='on'});lastInvite='';refreshData();dashboard();break;
  case 'signup':if(d.password!==d.confirm)throw Error('Passwords do not match.');let r=api('signup',d);access('login');showToast(r);break;
- case 'device-connect-form':if(!auth.admin)throw Error('Administrator access required.');{let s=api('deviceConnect',{username:d.username,password:d.password});form.elements.namedItem('password').value='';document.querySelector('#device-secondary').checked=!!s.secondary_enabled;showToast('ESP32 connected. Sensor '+(s.connected?'ready':'not detected')+'; templates '+s.stored+'/'+s.capacity+'. '+s.clock_message);}break;
+ case 'fingerprint-registration-form':{let admission=d.admission.trim();if(!admission)throw Error('Enter the student index number.');api('deviceEnrollByAdmission',{admission,secondary:d.secondary==='on'});showToast('Fingerprint sampling started for index '+admission+'. Follow the sensor prompts.');}break;
  case 'central-login-form':centralFeedback='';api('centralLogin',d);form.elements.namedItem('password').value='';showToast('Contacting institution server…');break;
  case 'device-create-form':api('centralCreateDevice',d);showToast('Creating secure ESP32 device credential…');break;
  case 'central-register-form':centralFeedback='';api('centralRegister',d);form.elements.namedItem('password').value='';showToast('Registering with invitation…');break;
@@ -266,6 +269,7 @@ document.addEventListener('submit',e=>{e.preventDefault();let form=e.target,d=Ob
  case 'event-save':api('eventSave',{...d,id:editEvent?.id||'',late_minutes:Number(d.late_minutes)});editEvent=null;eventPage();showToast('Special event saved.');break;
  }}catch(err){showToast(err.message);}});
 document.addEventListener('submit',e=>{if(!e.target.classList.contains('schedule-form'))return;e.preventDefault();try{let d=Object.fromEntries(new FormData(e.target));api('scheduleSave',{...d,prayer:e.target.dataset.prayer,late_minutes:Number(d.late_minutes)});schedulePage();showToast('Schedule saved permanently.');}catch(err){showToast(err.message);}});
+window.onDeviceConnected=(data,success)=>{if(success){let status;try{status=JSON.parse(data);}catch(e){status={};}showToast('ESP32 connected. Sensor '+(status.connected?'ready':'not detected')+' · '+(status.stored||0)+'/'+(status.capacity||0)+' templates. '+(status.clock_message||''));}else showToast('ESP32 connection failed: '+data);};
 window.onCentralUpdate=(event,data)=>{
  if(event==='invite'){centralInvite=data.code;centralFeedback='Invitation generated; share it securely.';}
  else if(event==='deviceCreated'){newDeviceKey='Device '+data.device_id+' · Key '+data.device_key;centralFeedback='Device credential generated. Copy it now.';}
