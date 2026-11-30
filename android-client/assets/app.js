@@ -199,6 +199,7 @@ function dashboard(){
  `<div class="card"><h2>Recent manual attendance</h2>${recent.length?recent.map(r=>`<div class="list-item"><div class="row between"><strong>${esc(r.name)}</strong>${badge(r.status)}</div><small>${esc(r.session_key.replace(':',' · '))} · ${dateText(r.recorded_at)}</small></div>`).join(''):empty('No attendance records yet. Use Manual attendance to record a first entry.')}<div style="margin-top:12px">${button('Mark attendance','mark',{style:'secondary'})}</div></div></div>`+
  `<div class="card"><h2>System status</h2><div class="row between"><span>Local Android database</span><span class="pill ok">Available</span></div><hr><div class="row between"><span>ESP32 / R503Pro</span><span id="device-system-status" class="pill warn">Checking scanner…</span></div><hr><div class="row between"><span>Google Drive synchronization</span><span class="pill gray">Not configured</span></div><div class="footer-note">Fingerprint scans are saved on the ESP32 SD card. Use Import saved attendance in Settings to copy them into the Android attendance register.</div></div>`);
  if(next){timer=setInterval(()=>{if(page!=='dashboard')return;let ph=phase(next);let t=document.querySelector('#big-count'),l=document.querySelector('#count-label');if(t)t.textContent=hhmmss(ph.left);if(l)l.textContent=ph.label;},1000);}
+ setScannerPanel(scannerUiState,scannerUiDetail);
  ensureScheduleMonitor();
 }
 let studentQuery='',studentGroup='';
