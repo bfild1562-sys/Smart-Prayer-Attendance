@@ -18,6 +18,8 @@
    SD CS: GPIO5
    DS3231 SDA/SCL: GPIO21 / GPIO22
    Passive buzzer: GPIO25
+   R503Pro WAKEUP output: GPIO32 (sensor pin 5; active LOW)
+   R503Pro touch-sense supply: sensor pin 6 -> ESP32 3V3 (always powered)
 
  The TFT and SD card share SPI but have independent chip-select pins.
  This branch must pass CI and supervised hardware tests before flashing.
@@ -43,6 +45,7 @@
 #define PIN_TFT_RST 33
 #define PIN_SD_CS 5
 #define BUZZER_PIN 25
+#define PIN_FP_WAKEUP 32 // R503Pro pin 5: LOW while a finger is touching
 RTC_DS3231 rtc;
 Adafruit_ST7735 tft(PIN_TFT_CS,PIN_TFT_DC,PIN_TFT_RST);
 SemaphoreHandle_t sdMutex;
@@ -59,7 +62,7 @@ uint16_t tftEnrollStudent = 0;
 uint8_t tftEnrollTemplate = 1;
 uint8_t tftEnrollProgress = 0;
 uint8_t tftEnrollStage = 1;
-uint32_t lastDisplay=0;
+String lastTftFrame = "";
 uint32_t nextSeq=0;
 static String attendanceFile="/attendance.jsonl";
 String adminUsername;
@@ -112,27 +115,42 @@ static bool isAsciiName(const String &value){
   return true;
 }
 void updateDeviceUI(){
-  if(millis()-lastDisplay<1000)return;
-  lastDisplay=millis();
-  if(!lockSD())return;
-  // Keep the header static; refresh only the content area.
-  tft.fillRect(0,18,tft.width(),tft.height()-18,ST77XX_BLACK);
-  if(tftResultScreen){
-    if((int32_t)(millis()-tftResultUntil)>=0) tftResultScreen=false;
-    else {
-      tft.fillRoundRect(5,28,tft.width()-10,92,6,tftResultSuccess?ST77XX_GREEN:ST77XX_RED);
-      tft.setTextColor(ST77XX_WHITE,tftResultSuccess?ST77XX_GREEN:ST77XX_RED);
-      tft.setTextSize(2);tft.setCursor(12,42);
-      tft.print(tftResultSuccess?"SUCCESS":"FAILED");
-      tft.setTextSize(1);tft.setCursor(12,70);
-      String resultName=matchStudentName(tftEnrollStudent);
-      if(isAsciiName(resultName)) tft.print(resultName.substring(0,22));
-      else tft.print("STUDENT " + String(tftEnrollStudent));
-      tft.setCursor(12,86);
-      tft.print(tftResultMessage.substring(0,24));
-      unlockSD();return;
-    }
+  // Redraw only when the displayed state changes. Repainting the screen on a
+  // timer caused visible flicker; the clock is intentionally omitted for now.
+  if(tftResultScreen && (int32_t)(millis()-tftResultUntil)>=0){
+    tftResultScreen=false;
+    lastTftFrame="";
   }
+  const bool fingerTouch = digitalRead(PIN_FP_WAKEUP) == LOW;
+  String frameKey;
+  if(tftResultScreen){
+    frameKey = "R:" + String(tftResultSuccess) + ":" + tftResultMessage;
+  } else if(tftEnrollment){
+    frameKey = "E:" + String(tftEnrollStudent) + ":" + String(tftEnrollTemplate) +
+               ":" + String(tftEnrollProgress) + ":" + String(tftEnrollStage);
+  } else {
+    frameKey = "I:" + lastAdmission + ":" + lastStudentName + ":" +
+               lastMark + ":" + String(fingerTouch);
+  }
+  if(frameKey == lastTftFrame) return;
+  lastTftFrame = frameKey;
+
+  if(!lockSD()) return;
+  tft.fillRect(0,18,tft.width(),tft.height()-18,ST77XX_BLACK);
+
+  if(tftResultScreen){
+    tft.fillRoundRect(5,28,tft.width()-10,92,6,tftResultSuccess?ST77XX_GREEN:ST77XX_RED);
+    tft.setTextColor(ST77XX_WHITE,tftResultSuccess?ST77XX_GREEN:ST77XX_RED);
+    tft.setTextSize(2);tft.setCursor(12,42);
+    tft.print(tftResultSuccess?"SUCCESS":"FAILED");
+    tft.setTextSize(1);tft.setCursor(12,70);
+    String resultName=matchStudentName(tftEnrollStudent);
+    if(isAsciiName(resultName)) tft.print(resultName.substring(0,22));
+    else tft.print("STUDENT " + String(tftEnrollStudent));
+    tft.setCursor(12,86);tft.print(tftResultMessage.substring(0,24));
+    unlockSD();return;
+  }
+
   if(tftEnrollment){
     String nm = matchStudentName(tftEnrollStudent);
     String adm = matchStudentAdmission(tftEnrollStudent);
@@ -162,45 +180,18 @@ void updateDeviceUI(){
     else if(tftEnrollStage==15)tft.print("SAVING TEMPLATE");
     unlockSD();return;
   }
-  if(!rtcOK){
-    tft.setTextColor(ST77XX_RED,ST77XX_BLACK);
-    tft.setTextSize(1);tft.setCursor(8,32);tft.print("RTC UNAVAILABLE");
-    unlockSD();return;
-  }
-  uint32_t unixTime=rtc.now().unixtime();
-  DateTime local(unixTime+19800);
-  char clockText[16];
-  snprintf(clockText,sizeof(clockText),"%02d:%02d:%02d",local.hour(),local.minute(),local.second());
-  tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
-  tft.setTextSize(2);tft.setCursor(24,23);tft.print(clockText);
-
-  String phase="LOCAL MODE";
-  uint16_t phaseColor=phase=="PRESENT"?ST77XX_GREEN:phase=="RED_MARK"?ST77XX_RED:ST77XX_YELLOW;
-  tft.setTextColor(phaseColor,ST77XX_BLACK);
-  tft.setTextSize(2);tft.setCursor(8,47);tft.print(phase.substring(0,12));
 
   tft.setTextColor(ST77XX_CYAN,ST77XX_BLACK);
-  tft.setTextSize(1);tft.setCursor(8,72);tft.print("STUDENT ID");
+  tft.setTextSize(1);tft.setCursor(8,27);tft.print("FINGERPRINT READER");
   tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
-  tft.setTextSize(3);tft.setCursor(8,84);tft.print(lastAdmission.substring(0,8));
-  tft.setTextSize(1);tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
-  if(lastStudentName.length()==0){
-    tft.setCursor(8,116);tft.print("PLACE FINGER");
-  } else if(isAsciiName(lastStudentName)){
-    // Split longer English names over two lines; keep all text inside 160x128.
-    String displayName=lastStudentName;
-    displayName.trim();
-    if(displayName.length()>25){
-      int splitAt=displayName.lastIndexOf(' ',25);
-      if(splitAt<8) splitAt=25;
-      tft.setCursor(8,112);tft.print(displayName.substring(0,splitAt));
-      tft.setCursor(8,122);tft.print(displayName.substring(splitAt+1,48));
-    } else {
-      tft.setCursor(8,117);tft.print(displayName);
-    }
-  } else {
-    tft.setCursor(8,117);tft.print("CHECK STUDENT NAME");
-  }
+  tft.setTextSize(2);tft.setCursor(8,47);tft.print("READY");
+  tft.setTextSize(1);tft.setCursor(8,76);
+  tft.print(fingerTouch ? "FINGER DETECTED" : "PLACE FINGER");
+  tft.setTextColor(ST77XX_CYAN,ST77XX_BLACK);
+  tft.setCursor(8,96);tft.print("STUDENT ID");
+  tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
+  tft.setTextSize(2);tft.setCursor(8,108);
+  tft.print(lastAdmission.length()?lastAdmission.substring(0,8):"--------");
   unlockSD();
 }
 void initHardware(){
@@ -591,6 +582,7 @@ void sendStatus() {
   json += ",\"last_kind\":" + String(lastResultKind);
   json += ",\"stored\":" + String(storedCount);
   json += ",\"capacity\":" + String(sensorCapacity);
+  json += ",\"finger_touch\":" + String(digitalRead(PIN_FP_WAKEUP)==LOW ? "true" : "false");
   json += ",\"secondary_enabled\":" + String(secondaryFingerEnabled ? "true" : "false");
   json += ",\"template\":" + String(activeTemplate);
   json += ",\"completed\":" + String(done);
@@ -1079,6 +1071,7 @@ void handleAttendanceFile(){
 
 void setup() {
   pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(PIN_FP_WAKEUP, INPUT_PULLUP);
   buzzerOff();
   devicePrefs.begin("spa-device", false);
   secondaryFingerEnabled = devicePrefs.getBool("secondary", false);
