@@ -572,7 +572,7 @@ void clearLogs() {
   server.send(200,"text/plain","Log cleared. This only affects RAM logs.");
 }
 
-const char PAGE[] PROGMEM = R"HTML(
+const char PAGE[] PROGMEM = R"rawliteral(
 <!doctype html>
 <html lang="en">
 <head>
@@ -752,7 +752,7 @@ async function refreshLog(){
 refresh();refreshLog();setInterval(refresh,450);setInterval(refreshLog,950);
 </script>
 </main></body></html>
-)HTML";
+)rawliteral";
 
 
 void say(const String &s) { statusText = s; Serial.println(s); }
