@@ -1,35 +1,27 @@
 /*
- R503Pro / ESP32 WROOM32 — 750 students, 2 templates/student,
- 6 native AutoEnroll captures/template (12 captures/student).
+ Smart Prayer Attendance — ESP32 WROOM32 + GROW R503Pro.
 
- Uses manufacturer's native AutoEnroll 0x31 and AutoIdentify 0x32.
- 6 scan events really contribute to each stored template; two templates
- per student. Does not use the previous unverified 4-buffer RegModel path.
- Firmware support must be checked on the actual module before deployment.
- To avoid mistakes, auto-enrollment will not overwrite occupied slots.
- Delete the student's two templates manually before re-registering.
+ Fingerprint allocation:
+   Logical primary slots:   1..750
+   Logical secondary slots: 751..1500
+   Native R503Pro PageIDs:  0..1499 (logical slot minus one)
+ Each finger uses the R503Pro AutoEnroll command (0x31): six captures
+ merged into one template. AutoIdentify (0x32) searches the sensor library.
+ Duplicate-fingerprint checking is enabled for both slots, so the second
+ slot must be a different finger. Secondary enrollment is optional and
+ can be added later after the primary finger has been registered.
 
- Wiring (ONLY for previously verified 6-wire harness):
- Sensor Red  -> ESP32 3V3
- Sensor Black-> ESP32 GND
- Sensor Yellow (TX) -> ESP32 GPIO16 (UART2 RX)
- Sensor Brown (RX)  -> ESP32 GPIO17 (UART2 TX)
- Sensor White -> 3V3 (touch power)
- Sensor Green -> not connected
+ Confirmed ESP32 pin map:
+   R503Pro UART2 RX/TX: GPIO16 / GPIO17
+   ST7735 TFT CS/DC/RST: GPIO27 / GPIO26 / GPIO33
+   Shared TFT + SD SPI: SCK18, MISO19, MOSI23
+   SD CS: GPIO5
+   DS3231 SDA/SCL: GPIO21 / GPIO22
+   Passive buzzer: GPIO25
 
- Requires ESP32 board package + Adafruit Fingerprint Sensor Library.
- Aura ring: blue=ready, purple=enrolling, green=success, red=error.
- Added: three different buzzer sounds:
-   - matching success: two ascending notes
-   - recognition failure/error: two descending notes
-   - completed enrollment: four-note celebratory tune
-   - each of the 12 enrollment captures: a short confirmation chirp
- Buzzer wiring: ESP32 GPIO14 -> small 3.3V piezo positive,
-                piezo negative -> ESP32 GND.
- Use a transistor driver if your buzzer exceeds safe GPIO drive current.
- For active buzzer, set PASSIVE_BUZZER=false below to use distinct beep patterns.
- Connect to SSID R503-Fingerprint and open http://192.168.4.1
- Default password ChangeMe123 — CHANGE BEFORE USING WITH STUDENTS.
+ The TFT and SD card share SPI but have independent chip-select pins.
+ This branch must pass CI and supervised hardware tests before flashing.
+ Never erase or overwrite existing fingerprint templates automatically.
 */
 
 #include <WiFi.h>
