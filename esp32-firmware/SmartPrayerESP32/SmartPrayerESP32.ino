@@ -1201,6 +1201,30 @@ void processState() {
   }
 }
 
+void handleStudentLookup() {
+  if (!adminAllowed()) return;
+  String admission = server.arg("index");
+  String internal = server.arg("student_id");
+  JsonArray students = configDoc["students"].as<JsonArray>();
+  for (JsonObject st : students) {
+    String adm = st["admission"].as<String>();
+    int fp = st["fingerprint_number"].as<int>();
+    bool found = (!admission.isEmpty() && adm == admission) ||
+                 (!internal.isEmpty() && fp == internal.toInt());
+    if (!found) continue;
+    StaticJsonDocument<512> doc;
+    doc["ok"] = true;
+    JsonObject item = doc.createNestedObject("student");
+    item["fingerprint_number"] = fp;
+    item["admission"] = adm;
+    item["name"] = st["name"].as<String>();
+    item["group_name"] = st["group_name"].as<String>();
+    String out; serializeJson(doc, out);
+    server.send(200, "application/json", out); return;
+  }
+  server.send(404, "application/json", "{\"ok\":false,\"error\":\"Student not found in the downloaded roster.\"}");
+}
+
 bool adminAllowed(){
   if(strlen(SPA_ADMIN_KEY)<16){server.send(503,"text/plain","Configure a strong SPA_ADMIN_KEY first.");return false;}
   const String received=server.header("X-Device-Admin");
@@ -1235,6 +1259,13 @@ void setup() {
   const char* headers[]={"X-Device-Admin"};server.collectHeaders(headers,1);
   server.on("/",HTTP_GET,[](){server.send_P(200,"text/html",PAGE);});
   server.on("/status",HTTP_GET,sendStatus);
+  server.on("/student-lookup",HTTP_GET,handleStudentLookup);
+  server.on("/settings/secondary",HTTP_POST,[](){
+    if(!adminAllowed()) return;
+    secondaryFingerEnabled = server.arg("enabled") == "1";
+    devicePrefs.putBool("secondary", secondaryFingerEnabled);
+    server.send(200,"application/json",String("{\"ok\":true,\"enabled\":")+(secondaryFingerEnabled?"true":"false")+"}");
+  });
   server.on("/enroll",HTTP_POST,[](){if(adminAllowed())doEnroll();});
   server.on("/scan",HTTP_POST,[](){if(adminAllowed())doScan();});
   server.on("/rapid/start",HTTP_POST,[](){if(adminAllowed())doRapidStart();});
