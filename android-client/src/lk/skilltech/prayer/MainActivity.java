@@ -278,14 +278,17 @@ public class MainActivity extends Activity {
                 case "deviceEnrollByAdmission":
                     staff.requireAdminAccess();
                     String admission=d.getString("admission").trim();
-                    int enrollNumber=studentFingerprintNumber(admission);
+                    int enrollNumber=studentFingerprintNumber(admission,true);
                     boolean second=d.optBoolean("secondary",false);
                     deviceRequest("POST","/settings/secondary","enabled="+(second?"1":"0"),true);
                     return pack(deviceRequest("POST","/enroll","student="+enrollNumber,true),null);
                 case "deviceDelete":
                     staff.requireAdminAccess();
-                    int deleteNumber=studentFingerprintNumber(d.getString("admission").trim());
+                    int deleteNumber=studentFingerprintNumber(d.getString("admission").trim(),false);
                     return pack(deviceRequest("POST","/delete","student="+deleteNumber,true),null);
+                case "deviceDeleteAll":
+                    staff.requireAdminAccess();
+                    return pack(deviceRequest("POST","/delete-all","",true),null);
                 case "deviceSecondary":
                     staff.requireAdminAccess();
                     return pack(deviceRequest("POST","/settings/secondary","enabled="+(d.optBoolean("enabled")?"1":"0"),true),null);
@@ -357,14 +360,54 @@ public class MainActivity extends Activity {
             return out.toString().trim();
         }finally{c.disconnect();}
     }
-    private int studentFingerprintNumber(String admission) throws Exception {
-        if(admission==null||admission.trim().isEmpty())throw new IllegalArgumentException("Enter the student index/admission number.");
-        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT fingerprint_number FROM students WHERE admission=? AND active=1",new String[]{admission.trim()})){
-            if(!c.moveToFirst())throw new IllegalArgumentException("No active student has index number "+admission+".");
-            if(c.isNull(0))throw new IllegalArgumentException("This student has no fingerprint slot assigned. Save the student record first.");
-            int n=c.getInt(0);
-            if(n<1||n>750)throw new IllegalArgumentException("Invalid fingerprint slot assigned to this student.");
-            return n;
+    private synchronized int studentFingerprintNumber(String admission,boolean requireActive) throws Exception {
+        if(admission==null||admission.trim().isEmpty())
+            throw new IllegalArgumentException("Enter the student index/admission number.");
+        SQLiteDatabase db=store.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            String studentId=null;
+            int active=0;
+            Integer assigned=null;
+            try(Cursor c=db.rawQuery("SELECT id,active,fingerprint_number FROM students WHERE admission=?",
+                    new String[]{admission.trim()})){
+                if(!c.moveToFirst())
+                    throw new IllegalArgumentException("No student has index number "+admission+".");
+                studentId=c.getString(0);
+                active=c.getInt(1);
+                if(!c.isNull(2))assigned=c.getInt(2);
+            }
+            if(requireActive && active!=1)
+                throw new IllegalArgumentException("This student is inactive. Activate the student before registering a fingerprint.");
+            int number;
+            if(assigned!=null){
+                number=assigned;
+            }else{
+                // Older/imported records may pre-date the fingerprint_number
+                // column. Allocate the first unused slot without changing any
+                // student's existing assignment.
+                int next=1;
+                try(Cursor used=db.rawQuery("SELECT fingerprint_number FROM students WHERE fingerprint_number IS NOT NULL ORDER BY fingerprint_number",null)){
+                    while(used.moveToNext()){
+                        int value=used.getInt(0);
+                        if(value==next)next++;
+                        else if(value>next)break;
+                    }
+                }
+                if(next>750)
+                    throw new IllegalArgumentException("All 750 fingerprint slots are assigned. No free slot is available.");
+                ContentValues values=new ContentValues();
+                values.put("fingerprint_number",next);
+                if(db.update("students",values,"id=? AND fingerprint_number IS NULL",new String[]{studentId})!=1)
+                    throw new IllegalStateException("Could not safely assign a fingerprint slot to this student. Try again.");
+                number=next;
+            }
+            if(number<1||number>750)
+                throw new IllegalArgumentException("Invalid fingerprint slot assigned to this student.");
+            db.setTransactionSuccessful();
+            return number;
+        } finally {
+            db.endTransaction();
         }
     }
 
