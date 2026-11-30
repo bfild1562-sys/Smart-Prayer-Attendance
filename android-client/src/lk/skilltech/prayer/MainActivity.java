@@ -23,6 +23,8 @@ import java.security.SecureRandom;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.UUID;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import org.json.*;
@@ -36,6 +38,8 @@ public class MainActivity extends Activity {
     private AttendanceStore attendance;
     private DriveConnection drive;
     private CentralSync central;
+    private volatile String localDeviceUsername="";
+    private volatile String localDevicePassword="";
     private String exportFrom="",exportTo="";
     private boolean choosingDocument;
     private volatile boolean restoreInProgress;
@@ -48,7 +52,7 @@ public class MainActivity extends Activity {
     private static final int EXPORT=100, IMPORT=101, EXPORT_ATTENDANCE=102, RESTORE_BACKUP=103, REPAIR=104;
 
     static final class Store extends SQLiteOpenHelper {
-        Store(Context c){super(c,"students.sqlite",null,5);}
+        Store(Context c){super(c,"students.sqlite",null,6);}
         public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE students(id TEXT PRIMARY KEY, admission TEXT COLLATE NOCASE UNIQUE NOT NULL, name TEXT NOT NULL, group_name TEXT NOT NULL, enrolled TEXT NOT NULL, active INTEGER NOT NULL)");
             StaffAccounts.schema(db);
@@ -59,11 +63,12 @@ public class MainActivity extends Activity {
             db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_students_fp_num ON students(fingerprint_number) WHERE fingerprint_number IS NOT NULL");
         }
         public void onUpgrade(SQLiteDatabase db,int from,int to){
-            if(from<1||from>4||to!=5)throw new IllegalStateException("Unsupported database version");
+            if(from<1||from>5||to!=6)throw new IllegalStateException("Unsupported database version");
             if(from==1)StaffAccounts.schema(db);
             if(from<=2){StaffAccounts.invitationSchema(db);AttendanceStore.schema(db);}
             if(from<=3){db.execSQL("ALTER TABLE students ADD COLUMN fingerprint_number INTEGER");db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_students_fp_num ON students(fingerprint_number) WHERE fingerprint_number IS NOT NULL");}
             db.execSQL("ALTER TABLE staff ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+            if(from<=5) db.execSQL("CREATE TABLE IF NOT EXISTS device_events(event_key TEXT PRIMARY KEY, device_id TEXT NOT NULL, sequence INTEGER NOT NULL, student_number INTEGER NOT NULL, slot INTEGER NOT NULL, confidence INTEGER NOT NULL, timestamp_ms INTEGER NOT NULL, raw_json TEXT NOT NULL, import_status TEXT NOT NULL DEFAULT 'PENDING', imported_at INTEGER NOT NULL)");
         }
     }
 
@@ -220,21 +225,68 @@ public class MainActivity extends Activity {
                     staff.requireAdminAccess();
                     runOnUiThread(()->pickRepair());
                     return pack(true,null);
-                case "fingerprintOpen":
+                case "deviceConnect":
+                    staff.requireAdminAccess();
+                    return pack(connectLocalDevice(d.getString("username"),d.getString("password")),null);
+                case "deviceStatus":
+                    staff.requireAdminAccess();
+                    return pack(new JSONObject(deviceRequest("GET","/status",null,false)),null);
+                case "deviceEnroll":
                     staff.requireAdminAccess();
                     int fingerprintNumber=d.getInt("number");
                     if(fingerprintNumber<1||fingerprintNumber>750)throw new IllegalArgumentException("Student fingerprint number must be between 1 and 750.");
-                    runOnUiThread(()->{
-                        Intent intent=new Intent(Intent.ACTION_VIEW,Uri.parse("http://192.168.4.1/?student="+fingerprintNumber));
-                        try{startActivity(intent);}catch(android.content.ActivityNotFoundException e){toast("No browser is available to open the ESP32 fingerprint console.");}
-                    });
-                    return pack(true,null);
+                    try(Cursor fp=store.getReadableDatabase().rawQuery("SELECT id FROM students WHERE fingerprint_number=? AND active=1",new String[]{String.valueOf(fingerprintNumber)})){
+                        if(!fp.moveToFirst())throw new IllegalArgumentException("No active student is assigned fingerprint number "+fingerprintNumber+".");
+                    }
+                    return pack(deviceRequest("POST","/enroll","student="+fingerprintNumber,true),null);
+                case "deviceSecondary":
+                    staff.requireAdminAccess();
+                    return pack(deviceRequest("POST","/settings/secondary","enabled="+(d.optBoolean("enabled")?"1":"0"),true),null);
+                case "deviceImport":
+                    staff.requireAdminAccess();
+                    String journal=deviceRequest("GET","/api/attendance",null,true);
+                    return pack(attendance.importDeviceJournal(journal),null);
+                case "fingerprintOpen":
+                    staff.requireAdminAccess();
+                    throw new IllegalStateException("Open Settings and connect to the ESP32 device before registering fingerprints.");
                 default:throw new IllegalArgumentException("Unknown operation.");
                 }
             }catch(android.database.sqlite.SQLiteConstraintException e){return pack(null,"This admission number is already in use.");}
             catch(IllegalArgumentException|IllegalStateException e){return pack(null,e.getMessage());}
             catch(Exception e){return pack(null,"Could not complete this operation.");}
         }
+    }
+
+
+    private String deviceRequest(String method,String path,String body,boolean authenticated) throws Exception {
+        HttpURLConnection c=(HttpURLConnection)new URL("http://192.168.4.1"+path).openConnection();
+        c.setRequestMethod(method);c.setConnectTimeout(5000);c.setReadTimeout(25000);c.setUseCaches(false);
+        if(authenticated){
+            if(localDeviceUsername.isEmpty()||localDevicePassword.isEmpty())throw new IllegalStateException("Connect to the ESP32 first and enter its device administrator password.");
+            c.setRequestProperty("X-Device-User",localDeviceUsername);
+            c.setRequestProperty("X-Device-Password",localDevicePassword);
+        }
+        if(body!=null){c.setDoOutput(true);c.setRequestProperty("Content-Type","application/x-www-form-urlencoded; charset=UTF-8");try(OutputStream os=c.getOutputStream()){os.write(body.getBytes(StandardCharsets.UTF_8));}}
+        int code=c.getResponseCode();InputStream stream=code>=200&&code<400?c.getInputStream():c.getErrorStream();
+        StringBuilder out=new StringBuilder();
+        if(stream!=null)try(BufferedReader br=new BufferedReader(new InputStreamReader(stream,StandardCharsets.UTF_8))){String line;while((line=br.readLine())!=null){out.append(line).append('\n');if(out.length()>5000000)throw new IOException("Device response is too large.");}}
+        c.disconnect();
+        if(code<200||code>=300)throw new IllegalStateException("ESP32 HTTP "+code+": "+out.toString().trim());
+        return out.toString().trim();
+    }
+    private JSONObject connectLocalDevice(String username,String password) throws Exception {
+        String oldUser=localDeviceUsername,oldPass=localDevicePassword;
+        localDeviceUsername=username.trim();localDevicePassword=password;
+        try{
+            JSONObject auth=new JSONObject(deviceRequest("GET","/student-lookup?student_id=1",null,true));
+            if(!auth.optBoolean("ok"))throw new IllegalStateException("ESP32 rejected the administrator login.");
+            String clockMessage="Device clock synchronized";
+            try{deviceRequest("POST","/time","unix="+(System.currentTimeMillis()/1000L),true);}
+            catch(Exception ex){clockMessage="Connected, but clock sync failed: "+ex.getMessage();}
+            JSONObject status=new JSONObject(deviceRequest("GET","/status",null,false));
+            status.put("clock_message",clockMessage);
+            return status;
+        }catch(Exception e){localDeviceUsername=oldUser;localDevicePassword=oldPass;throw e;}
     }
 
     private String appSha1(){
