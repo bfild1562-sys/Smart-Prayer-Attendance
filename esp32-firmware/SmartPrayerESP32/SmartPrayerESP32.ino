@@ -37,6 +37,7 @@
 #include <Adafruit_ST7735.h>
 #include <Preferences.h>
 #include <Adafruit_Fingerprint.h>
+#include <string.h>
 
 
 // === Confirmed working ESP32 hardware: ST7735 + shared SPI SD ===
