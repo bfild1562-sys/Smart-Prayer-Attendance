@@ -41,7 +41,7 @@ function access(mode='login'){
  field('Username','username','','text','maxlength="60" autocomplete="username" autocapitalize="none"')+
  field('Password','password','','password',`minlength="${signup?8:1}" maxlength="128" autocomplete="${signup?'new-password':'current-password'}"`)+
  (signup?field('Confirm password','confirm','','password','minlength="8" maxlength="128"'):'<label class="remember"><input type="checkbox" name="remember"> Keep me signed in on this device</label>')+
- `<button class="btn wide" type="submit">${signup?'Create staff account':'Log in'}</button></form><div class="auth-foot"><button data-act="${signup?'login-page':'signup-page'}">${signup?'Back to login':'Register with invitation'}</button></div></div></div>`;
+ `<button class="btn wide" type="submit">${signup?'Create staff account':'Log in'}</button></form><div class="auth-foot"><button data-act="${signup?'login-page':'signup-page'}">${signup?'Back to login':'Create staff account'}</button></div></div></div>`;
 }
 function phase(s,now=clockNow()){
  if(!s.opens||!s.deadline||!s.ends)return {kind:'unset',label:'SCHEDULE NOT SET',left:0};
@@ -206,6 +206,7 @@ function settings(){
 }
 function go(name){try{switch(name){case'dashboard':dashboard();break;case'students':students();break;case'mark':markPage();break;case'schedule':schedulePage();break;case'events':editEvent=null;eventPage();break;case'reports':reports();break;case'staff':if(auth.admin)staffPage();else dashboard();break;case'cloud':cloudPage();break;case'settings':settings();break;default:dashboard();}}catch(err){showToast(err.message);}}
 document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b){let action=b.dataset.act,id=b.dataset.id;try{
+ if(action==='device-connect-auto'){api('deviceConnectAuto');showToast('Requesting ESP32 Wi-Fi connection. Approve the Android prompt if it appears.');return;}
  if(action==='device-status'){let s=api('deviceStatus');showToast('ESP32 '+(s.connected?'sensor ready':'sensor unavailable')+' · '+s.stored+'/'+s.capacity+' templates · scanning '+(s.rapid?'ON':'OFF')+(s.message?' · '+s.message:''));return;}
  if(action==='device-scan-start'){api('deviceScanStart');showToast('Fingerprint attendance scanning started. Place a finger on the R503Pro.');return;}
  if(action==='device-scan-stop'){api('deviceScanStop');showToast('Fingerprint scanning stop requested.');return;}
