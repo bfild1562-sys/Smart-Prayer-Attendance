@@ -4,6 +4,7 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import java.time.LocalDate;
+import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.UUID;
@@ -28,6 +29,7 @@ final class AttendanceStore {
         db.execSQL("CREATE TABLE IF NOT EXISTS attendance_audit(id INTEGER PRIMARY KEY AUTOINCREMENT, student_id TEXT NOT NULL, session_key TEXT NOT NULL, session_date TEXT NOT NULL, old_status TEXT NOT NULL, new_status TEXT NOT NULL, reason TEXT NOT NULL, actor_id TEXT NOT NULL, recorded_at INTEGER NOT NULL)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_audit_date ON attendance_audit(recorded_at)");
         db.execSQL("CREATE TABLE IF NOT EXISTS schedule_audit(id INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT NOT NULL, previous_json TEXT NOT NULL, next_json TEXT NOT NULL, actor_id TEXT NOT NULL, recorded_at INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS device_events(event_key TEXT PRIMARY KEY, device_id TEXT NOT NULL, sequence INTEGER NOT NULL, student_number INTEGER NOT NULL, slot INTEGER NOT NULL, confidence INTEGER NOT NULL, timestamp_ms INTEGER NOT NULL, raw_json TEXT NOT NULL, import_status TEXT NOT NULL DEFAULT 'PENDING', imported_at INTEGER NOT NULL)");
     }
     AttendanceStore(SQLiteDatabase db,StaffAccounts staff){this.db=db;this.staff=staff;}
     private void admin()throws JSONException {if(!staff.state().optBoolean("admin"))throw new IllegalStateException("Administrator permission required.");}
@@ -142,6 +144,92 @@ final class AttendanceStore {
         JSONArray rows=query("SELECT a.session_key,a.status,COUNT(*) AS amount FROM attendance a JOIN students s ON s.id=a.student_id AND s.active=1 WHERE a.session_date=? GROUP BY a.session_key,a.status",new String[]{today});
         return new JSONObject().put("day",today).put("clock",LocalTime.now(ZONE).toString()).put("active",active).put("counts",rows).put("devicesConnected",false).put("cloudConnected",false);
     }
+
+    /** Idempotently import the ESP32 SD journal. Unmatched events remain available in device_events. */
+    JSONObject importDeviceJournal(String journal) throws Exception {
+        if(journal==null || journal.length()>5000000) throw new IllegalArgumentException("Attendance file is empty or too large.");
+        int added=0,duplicates=0,marked=0,unmapped=0,unmatched=0,ambiguous=0,clockUnset=0,alreadyMarked=0;
+        String actor=staff.identity();
+        db.beginTransaction();
+        try {
+            for(String raw:journal.split("\\r?\\n")) {
+                String line=raw.trim(); if(line.isEmpty()) continue;
+                JSONObject event; try { event=new JSONObject(line); } catch(Exception badLine) { continue; }
+                String device=event.optString("device_id","unknown");
+                long sequence=event.optLong("sequence",-1), timestamp=event.optLong("timestamp_ms",0);
+                int studentNo=event.optInt("student_id",0), slot=event.optInt("slot",0), confidence=event.optInt("confidence",0);
+                String key=eventHash(line);
+                ContentValues row=new ContentValues();
+                row.put("event_key",key);row.put("device_id",device);row.put("sequence",sequence);row.put("student_number",studentNo);
+                row.put("slot",slot);row.put("confidence",confidence);row.put("timestamp_ms",timestamp);row.put("raw_json",line);
+                row.put("import_status","PENDING");row.put("imported_at",System.currentTimeMillis());
+                if(db.insertWithOnConflict("device_events",null,row,SQLiteDatabase.CONFLICT_IGNORE)<0){duplicates++;continue;}
+                added++;
+                String outcome="PENDING";
+                if(timestamp<=0){outcome="CLOCK_NOT_SET";clockUnset++;}
+                else if(studentNo<1||studentNo>750){outcome="INVALID_STUDENT_NUMBER";unmapped++;}
+                else {
+                    String studentId=null,group="";
+                    try(Cursor q=db.rawQuery("SELECT id,group_name FROM students WHERE fingerprint_number=? AND active=1",new String[]{String.valueOf(studentNo)})){
+                        if(q.moveToFirst()){studentId=q.getString(0);group=q.getString(1);}
+                    }
+                    if(studentId==null){outcome="STUDENT_NOT_MAPPED";unmapped++;}
+                    else {
+                        java.time.ZonedDateTime local=Instant.ofEpochMilli(timestamp).atZone(ZONE);
+                        String day=local.toLocalDate().toString();
+                        String time=String.format(java.util.Locale.US,"%02d:%02d",local.getHour(),local.getMinute());
+                        String session=null,deadline="";int late=0,count=0;
+                        try(Cursor q=db.rawQuery("SELECT prayer,opens,deadline,ends,late_minutes FROM prayer_schedule WHERE opens<>'' AND deadline<>'' AND ends<>''",null)){
+                            while(q.moveToNext())if(time.compareTo(q.getString(1))>=0&&time.compareTo(q.getString(3))<=0){
+                                count++;session="prayer:"+q.getString(0);deadline=q.getString(2);late=q.getInt(4);
+                            }
+                        }
+                        try(Cursor q=db.rawQuery("SELECT id,opens,deadline,ends,late_minutes,group_name FROM special_events WHERE event_date=? AND active=1",new String[]{day})){
+                            while(q.moveToNext()){
+                                String target=q.getString(5);if(!target.isEmpty()&&!target.equalsIgnoreCase(group))continue;
+                                if(time.compareTo(q.getString(1))>=0&&time.compareTo(q.getString(3))<=0){
+                                    count++;session="event:"+q.getString(0);deadline=q.getString(2);late=q.getInt(4);
+                                }
+                            }
+                        }
+                        if(count==0){outcome="NO_MATCHING_SESSION";unmatched++;}
+                        else if(count>1){outcome="AMBIGUOUS_SESSION";ambiguous++;}
+                        else {
+                            String close=LocalTime.parse(deadline).plusMinutes(late).toString();
+                            if(close.length()>5)close=close.substring(0,5);
+                            String status=null;
+                            if(time.compareTo(deadline)<=0)status="PRESENT";
+                            else if(late>0&&time.compareTo(close)<=0)status="RED_MARK";
+                            else {outcome="OUTSIDE_ATTENDANCE_WINDOW";unmatched++;}
+                            if(status!=null){
+                                boolean exists=false;
+                                try(Cursor q=db.rawQuery("SELECT 1 FROM attendance WHERE student_id=? AND session_key=? AND session_date=?",new String[]{studentId,session,day})){exists=q.moveToFirst();}
+                                if(exists){outcome="ATTENDANCE_ALREADY_EXISTS";alreadyMarked++;}
+                                else {
+                                    long now=System.currentTimeMillis();
+                                    db.execSQL("INSERT INTO attendance(id,student_id,session_key,session_date,status,source,changed_by,recorded_at,note) VALUES(?,?,?,?,?,'DEVICE',?,?,?)",
+                                        new Object[]{UUID.randomUUID().toString(),studentId,session,day,status,actor,now,"ESP32 slot "+slot+"; confidence "+confidence+"; device "+device+" sequence "+sequence});
+                                    db.execSQL("INSERT INTO attendance_audit(student_id,session_key,session_date,old_status,new_status,reason,actor_id,recorded_at) VALUES(?,?,?,?,?,?,?,?)",
+                                        new Object[]{studentId,session,day,"NOT_RECORDED",status,"Imported ESP32 fingerprint event; slot "+slot+", confidence "+confidence,actor,now});
+                                    outcome=status;marked++;
+                                }
+                            }
+                        }
+                    }
+                }
+                db.execSQL("UPDATE device_events SET import_status=? WHERE event_key=?",new Object[]{outcome,key});
+            }
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+        return new JSONObject().put("new_events",added).put("duplicates",duplicates).put("attendance_marked",marked)
+            .put("unmapped",unmapped).put("no_session_or_outside_window",unmatched).put("ambiguous",ambiguous)
+            .put("clock_not_set",clockUnset).put("attendance_already_exists",alreadyMarked);
+    }
+    private static String eventHash(String line) throws Exception {
+        byte[] bytes=java.security.MessageDigest.getInstance("SHA-256").digest(line.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        StringBuilder out=new StringBuilder();for(byte b:bytes)out.append(String.format(java.util.Locale.US,"%02x",b&255));return out.toString();
+    }
+
     static String csv(JSONArray rows)throws JSONException {
         StringBuilder s=new StringBuilder("\ufeffdate,session,admission,student,class,status,source,staff,recorded_at,reason\r\n");
         String[] keys={"session_date","session_key","admission","name","group_name","status","source","staff","recorded_at","note"};
