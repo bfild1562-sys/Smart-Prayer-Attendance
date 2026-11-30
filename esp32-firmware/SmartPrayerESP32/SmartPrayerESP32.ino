@@ -519,6 +519,45 @@ bool validLogicalSlot(uint16_t logicalSlot) {
   return logicalSlot >= 1 && logicalSlot <= LOGICAL_SLOT_COUNT;
 }
 
+// Read the sensor's native template index bitmap (command 0x1F).
+// Unlike loadModel(), this tells us whether a page is occupied without trying
+// to load a possibly empty/corrupt template into the character buffer.
+// R503 bitmap: 256 IDs per page, 32 bytes; bit 7 represents the first ID.
+bool readTemplateOccupied(uint16_t sensorId, bool &occupied, uint8_t &sensorCode) {
+  if (sensorId >= sensorCapacity) { sensorCode = 0x0B; return false; }
+  const uint8_t page = (uint8_t)(sensorId >> 8);
+  discardOldPackets();
+  sendFP(0x1F, &page, 1);
+
+  uint8_t packet[44];
+  size_t pos = 0;
+  const unsigned long started = millis();
+  while (pos < sizeof(packet) && millis() - started < 1800UL) {
+    if (!fpSerial.available()) { delay(1); continue; }
+    const uint8_t b = (uint8_t)fpSerial.read();
+    if (pos == 0 && b != 0xEF) continue;
+    if (pos == 1 && b != 0x01) { pos = 0; continue; }
+    packet[pos++] = b;
+  }
+  if (pos != sizeof(packet) || packet[6] != 0x07 ||
+      packet[7] != 0x00 || packet[8] != 0x23) {
+    sensorCode = 0xFE; // timeout or malformed acknowledgement
+    return false;
+  }
+  uint16_t sum = 0;
+  for (uint8_t i = 6; i < 42; i++) sum += packet[i];
+  const uint16_t received = ((uint16_t)packet[42] << 8) | packet[43];
+  if (sum != received) { sensorCode = 0xFD; return false; }
+  sensorCode = packet[9];
+  if (sensorCode != 0x00) return false;
+
+  const uint16_t offset = sensorId & 0x00FF;
+  const uint8_t tableByte = packet[10 + (offset / 8)];
+  const uint8_t mask = (uint8_t)(1U << (7 - (offset % 8)));
+  occupied = (tableByte & mask) != 0;
+  return true;
+}
+
 bool validStudent(uint16_t &out) {
   if (!server.hasArg("student")) { server.send(400,"text/plain","Missing student ID."); return false; }
   String x = server.arg("student");
@@ -602,33 +641,33 @@ void doEnroll() {
       (templatesWanted == 2 && secondaryId >= sensorCapacity)) {
     server.send(400,"text/plain","The sensor does not report enough storage capacity for the selected slot(s)."); return;
   }
-  // 0x22 is the R503Pro's documented empty-template response. Other errors
-  // are treated as unknown/unsafe; no occupied or unreadable slot is overwritten.
-  uint8_t first = finger.loadModel(primaryId);
-  if (first == FINGERPRINT_OK) {
+  // Use the authoritative sensor index bitmap. R503 variants differ in
+  // their loadModel() response for an empty slot (0x22 or 0x0C); 0x0C is
+  // also documented as an invalid/unreadable template, so it is NOT safe
+  // to interpret that response as proof of emptiness.
+  bool primaryOccupied = false, secondaryOccupied = false;
+  uint8_t primaryCheckCode = 0, secondaryCheckCode = 0;
+  if (!readTemplateOccupied(primaryId, primaryOccupied, primaryCheckCode)) {
+    server.send(503,"text/plain","Cannot read primary slot index table (sensor code 0x"+String(primaryCheckCode,HEX)+"). No registration started; existing templates are untouched."); return;
+  }
+  if (primaryOccupied) {
     if (templatesWanted != 2) {
       server.send(409,"text/plain","Primary fingerprint already exists. Enable secondary fingerprint to register the other finger, or delete both slots first."); return;
     }
-    uint8_t second = finger.loadModel(secondaryId);
-    if (second == FINGERPRINT_OK) {
+    if (!readTemplateOccupied(secondaryId, secondaryOccupied, secondaryCheckCode)) {
+      server.send(503,"text/plain","Cannot read secondary slot index table (sensor code 0x"+String(secondaryCheckCode,HEX)+"). No registration started; existing templates are untouched."); return;
+    }
+    if (secondaryOccupied) {
       server.send(409,"text/plain","Both fingerprint slots are already occupied."); return;
     }
-    if (second != 0x22) {
-      server.send(503,"text/plain","Cannot confirm secondary slot is empty (sensor code "+String(second,HEX)+"). No registration started."); return;
-    }
     enrollSecondaryOnly = true;
-  } else if (first == 0x22) {
-    if (templatesWanted == 2) {
-      uint8_t second = finger.loadModel(secondaryId);
-      if (second == FINGERPRINT_OK) {
-        server.send(409,"text/plain","Secondary slot is occupied while primary is empty. Resolve this incomplete registration before continuing."); return;
-      }
-      if (second != 0x22) {
-        server.send(503,"text/plain","Cannot confirm secondary slot is empty (sensor code "+String(second,HEX)+"). No registration started."); return;
-      }
+  } else if (templatesWanted == 2) {
+    if (!readTemplateOccupied(secondaryId, secondaryOccupied, secondaryCheckCode)) {
+      server.send(503,"text/plain","Cannot read secondary slot index table (sensor code 0x"+String(secondaryCheckCode,HEX)+"). No registration started; existing templates are untouched."); return;
     }
-  } else {
-    server.send(503,"text/plain","Cannot confirm primary slot is empty (sensor code "+String(first,HEX)+"). No registration started."); return;
+    if (secondaryOccupied) {
+      server.send(409,"text/plain","Secondary slot is occupied while primary is empty. Resolve this incomplete registration before continuing."); return;
+    }
   }
   activeStudent = student;
   tftEnrollStudent = student;
