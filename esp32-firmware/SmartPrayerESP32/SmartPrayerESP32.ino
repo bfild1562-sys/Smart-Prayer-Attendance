@@ -711,7 +711,7 @@ async function action(name){
  const id=$('student').value;
  if((name==='enroll'||name==='delete')&&!id){alert('Enter a valid student index number and wait for the student name.');return;}
  const secondary=$('secondaryToggle').checked;
- if(name==='enroll'&&!confirm('Register '+$('studentInfo').textContent+' using '+(secondary?'12 captures: primary finger + a DIFFERENT secondary finger':'6 captures: primary finger only')+'? Existing fingerprints will not be overwritten.'))return;
+ if(name==='enroll'&&!confirm('Register '+$('studentInfo').textContent+' using '+(secondary?'up to 12 captures: primary + DIFFERENT secondary finger (only 6 if primary is already registered)':'6 captures: primary finger only')+'? Existing fingerprints will not be overwritten.'))return;
  if(name==='delete'&&!confirm('Delete BOTH fingerprint slots for '+$('studentInfo').textContent+'?'))return;
  try{const r=await fetch('/'+name,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'student='+encodeURIComponent(id)});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
  await refresh();
