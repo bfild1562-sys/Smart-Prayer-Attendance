@@ -584,11 +584,17 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 </section>
 <section class="card">
 <h2>Fingerprint enrollment</h2>
-<label for="student">Student number (1–750)</label><input id="student" type="number" min="1" max="750" value="1" inputmode="numeric">
-<label for="templates">Templates for this student</label><select id="templates"><option value="2" selected>2 templates (recommended · 12 captures)</option><option value="1">1 template (6 captures)</option></select>
-<p class="muted">Use the same finger for each template. Each template uses 6 captures. For two templates, lift your finger before the second template begins. A short chirp plays after each successful capture.</p>
-<div class="buttons"><button id="enroll" onclick="action('enroll')">Start enrollment</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete two templates</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
-<div class="notice">Enrollment never overwrites occupied slots automatically. Delete both slots before registering the same student again. Template 2 allows the same finger to be stored twice.</div>
+<label for="studentIndex">Student index / admission number</label>
+<input id="studentIndex" type="text" inputmode="numeric" placeholder="Enter student's index number" autocomplete="off">
+<input id="student" type="hidden">
+<div id="studentInfo" class="notice">Enter the student's index number. Name and class will appear from the downloaded roster.</div>
+<label style="display:flex;align-items:center;gap:9px;margin-top:14px">
+<input id="secondaryToggle" type="checkbox" style="width:20px;height:20px">
+Enable secondary fingerprint (a different finger)
+</label>
+<p class="muted">Disabled: register primary only (6 samples). Enabled: register primary, then ask for the student's other finger (6 more samples). This setting is saved on this ESP32.</p>
+<div class="buttons"><button id="enroll" onclick="action('enroll')">Start enrollment</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete both fingerprints</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
+<div class="notice">Primary logical slots: 1–750. Secondary logical slots: 751–1500. Duplicate-finger checking prevents registering the same finger twice.</div>
 </section>
 <section class="card">
 <h2>Live sensor status</h2><div id="status">Connecting…</div>
@@ -603,7 +609,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 <section class="card"><h2>Test buzzer sounds</h2><div class="buttons"><button class="gray" onclick="testSound('capture')">Scan chirp</button><button class="gray" onclick="testSound('success')">Success</button><button class="gray" onclick="testSound('fail')">Failure</button><button class="gray" onclick="testSound('register')">Registration melody</button></div></section>
 <footer>Offline Wi-Fi: SmartPrayer-Setup · http://192.168.4.1 · Student logs are temporary test data</footer>
 <script>
-let busy=false,lastSeq=0,fetchingLog=false;
+let busy=false,lastSeq=0,fetchingLog=false,settingsLoaded=false;
 let adminKey='';
 function getAdminKey(){
  if(!adminKey)adminKey=prompt('Enter the device administration key (for enrollment/deletion):')||'';
@@ -614,13 +620,29 @@ function adminHeaders(){return {'X-Device-Admin':getAdminKey()};}
 const $=id=>document.getElementById(id);
 // Android app may open this console with ?student=<internal fingerprint number>.
 const requestedStudent=new URLSearchParams(location.search).get('student');
-if(requestedStudent && /^(?:[1-9]|[1-9][0-9]|[1-6][0-9]{2}|7[0-4][0-9]|750)$/.test(requestedStudent))
- $('student').value=requestedStudent;
+async function lookupStudent(byInternal=false){
+ const value=byInternal?$('student').value:$('studentIndex').value.trim();
+ if(!value)return;
+ const url='/student-lookup?'+(byInternal?'student_id=':'index=')+encodeURIComponent(value);
+ try{
+  const r=await fetch(url,{headers:adminHeaders(),cache:'no-store'}),data=await r.json();
+  if(!r.ok||!data.ok){$('student').value='';$('studentInfo').textContent=data.error||'Student not found in roster.';return;}
+  const st=data.student;$('student').value=st.fingerprint_number;
+  $('studentIndex').value=st.admission;
+  $('studentInfo').textContent=st.name+' · '+st.group_name+' · Internal ID '+st.fingerprint_number;
+ }catch(e){$('studentInfo').textContent='Could not look up student. Check device connection.'}
+}
+$('studentIndex').addEventListener('change',()=>lookupStudent(false));
+$('studentIndex').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();lookupStudent(false)}});
+if(requestedStudent && /^(?:[1-9]|[1-9][0-9]{0,2}|750)$/.test(requestedStudent)){
+ $('student').value=requestedStudent;lookupStudent(true);
+}
 function fmtTime(ms){let s=Math.floor(ms/1000);const h=Math.floor(s/3600);s%=3600;return h.toString().padStart(2,'0')+':'+Math.floor(s/60).toString().padStart(2,'0')+':'+(s%60).toString().padStart(2,'0')}
 async function refresh(){
  try{
   const r=await fetch('/status',{cache:'no-store'}),s=await r.json();
   $('connection').textContent=s.connected?'Connected':'Offline';$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';
+  if(!settingsLoaded){$('secondaryToggle').checked=!!s.secondary_enabled;settingsLoaded=true;}
   const st=$('status');st.textContent=s.message;st.className=s.style;
   $('templateProgress').textContent='Template '+s.template+' / '+(s.total_scans/6);$('scanProgress').textContent=s.completed+' / '+s.total_scans+' captures';$('bar').style.width=(s.completed/s.total_scans*100)+'%';
   $('rMatch').textContent=s.rapid_matches;$('rFail').textContent=s.rapid_failures;$('rTotal').textContent=s.rapid_matches+s.rapid_failures;
@@ -639,12 +661,20 @@ async function refresh(){
 }
 async function action(name){
  const id=$('student').value;
- const templates=$('templates').value;
- if(name==='enroll'&&!confirm('Enroll student '+id+' using '+(templates==='1'?'6 captures in 1 template':'12 captures in 2 templates')+'? Existing templates will not be overwritten.'))return;
- if(name==='delete'&&!confirm('Delete both fingerprint slots for student '+id+'?'))return;
- try{const r=await fetch('/'+name,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'student='+encodeURIComponent(id)+'&templates='+encodeURIComponent(templates)});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
+ if((name==='enroll'||name==='delete')&&!id){alert('Enter a valid student index number and wait for the student name.');return;}
+ const secondary=$('secondaryToggle').checked;
+ if(name==='enroll'&&!confirm('Register '+$('studentInfo').textContent+' using '+(secondary?'12 captures: primary finger + a DIFFERENT secondary finger':'6 captures: primary finger only')+'? Existing fingerprints will not be overwritten.'))return;
+ if(name==='delete'&&!confirm('Delete BOTH fingerprint slots for '+$('studentInfo').textContent+'?'))return;
+ try{const r=await fetch('/'+name,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'student='+encodeURIComponent(id)});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
  await refresh();
 }
+$('secondaryToggle').addEventListener('change',async()=>{
+ try{
+  const body='enabled='+($('secondaryToggle').checked?'1':'0');
+  const r=await fetch('/settings/secondary',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body});
+  if(!r.ok){alert(await r.text());settingsLoaded=false;await refresh();}
+ }catch(e){alert('Could not save secondary fingerprint setting.');settingsLoaded=false;}
+});
 async function rapid(which){
  try{const r=await fetch('/rapid/'+which,{method:'POST',headers:adminHeaders()});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
  await refresh();
