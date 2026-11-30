@@ -62,6 +62,11 @@ bool sdOK=false,rtcOK=false;
 String lastMark="READY";
 String lastAdmission="";
 String lastStudentName="";
+bool tftEnrollment = false;
+uint16_t tftEnrollStudent = 0;
+uint8_t tftEnrollTemplate = 1;
+uint8_t tftEnrollProgress = 0;
+uint8_t tftEnrollStage = 1;
 uint32_t lastDisplay=0;
 unsigned long lastCloudSync=0;
 DynamicJsonDocument configDoc(196608);
@@ -163,6 +168,33 @@ void updateDeviceUI(){
   lastDisplay=millis();
   if(!lockSD())return;
   drawHeader();
+  if(tftEnrollment){
+    String nm = matchStudentName(tftEnrollStudent);
+    String adm = matchStudentAdmission(tftEnrollStudent);
+    tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
+    tft.setTextSize(1);tft.setCursor(8,23);tft.print(nm.substring(0,24));
+    tft.setTextColor(ST77XX_CYAN,ST77XX_BLACK);
+    tft.setCursor(8,35);tft.print("INDEX: ");tft.print(adm.substring(0,16));
+    tft.fillRoundRect(5,50,tft.width()-10,70,5,ST77XX_BLUE);
+    tft.setTextColor(ST77XX_WHITE,ST77XX_BLUE);
+    tft.setTextSize(1);tft.setCursor(12,56);
+    tft.print(tftEnrollTemplate==1?"PRIMARY FINGER":"SECONDARY FINGER");
+    tft.setTextSize(2);tft.setCursor(12,70);
+    char progressText[16];snprintf(progressText,sizeof(progressText),"%02u / 06",tftEnrollProgress);
+    tft.print(progressText);
+    for(uint8_t i=0;i<6;i++){
+      uint16_t c=i<tftEnrollProgress?ST77XX_GREEN:ST77XX_WHITE;
+      tft.fillRoundRect(12+i*22,96,18,7,2,c);
+    }
+    tft.setTextSize(1);tft.setTextColor(ST77XX_WHITE,ST77XX_BLUE);
+    tft.setCursor(12,108);
+    if(tftEnrollStage==1)tft.print("PLACE FINGER");
+    else if(tftEnrollStage==2)tft.print("REMOVE FINGER");
+    else if(tftEnrollStage==13)tft.print("CHECKING FINGER");
+    else if(tftEnrollStage==14)tft.print("BUILDING TEMPLATE");
+    else if(tftEnrollStage==15)tft.print("SAVING TEMPLATE");
+    unlockSD();return;
+  }
   if(!rtcOK){
     tft.setTextColor(ST77XX_RED,ST77XX_BLACK);
     tft.setTextSize(1);tft.setCursor(8,32);tft.print("RTC UNAVAILABLE");
@@ -718,6 +750,7 @@ void setRing(uint8_t color) {
 
 void finish(const String &message, const String &style) {
   state = ST_IDLE;
+  tftEnrollment = false;
   statusStyle = style;
   say(message);
   if (style == "error") setRing(FINGERPRINT_LED_RED);
@@ -819,6 +852,9 @@ void sendStatus() {
 
 void startNativeEnroll(uint8_t templateNumber) {
   activeTemplate = templateNumber;
+  tftEnrollTemplate = templateNumber;
+  tftEnrollProgress = 0;
+  tftEnrollStage = 1;
   completedInTemplate = 0;
   const uint16_t logicalSlot = templateNumber == 1 ? firstSlot(activeStudent) : secondSlot(activeStudent);
   const uint16_t sensorId = logicalToSensorId(logicalSlot);
@@ -867,6 +903,11 @@ void doEnroll() {
     }
   }
   activeStudent = student;
+  tftEnrollStudent = student;
+  tftEnrollment = true;
+  tftEnrollTemplate = 1;
+  tftEnrollProgress = 0;
+  tftEnrollStage = 1;
   templatesSaved = 0;
   lastResultKind = 0;
   matchedSlot = matchedStudent = -1;
@@ -1020,10 +1061,12 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
   if (state == ST_ENROLL_ACTIVE) {
     if (code != 0) { failOperation(code,"AutoEnroll"); return; }
     if (step >= 1 && step <= 12) {
+      tftEnrollStage = (step & 1) ? 1 : 2;
       if ((step & 1) == 0) {
         uint8_t count = step / 2;
         if (count > completedInTemplate) {
           completedInTemplate = count;
+          tftEnrollProgress = count;
           playSound(4); // accepted-sample chirp
         }
         say(String(activeTemplate == 1 ? "PRIMARY" : "SECONDARY") + " sample " +
@@ -1034,9 +1077,10 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
         say(String(activeTemplate == 1 ? "PRIMARY" : "SECONDARY") +
             " sample " + String(n) + "/6: PLACE FINGER.");
       }
-    } else if (step == 13) say("Checking duplicate fingerprint...");
-    else if (step == 14) say("Combining six captures into one template...");
+    } else if (step == 13) { tftEnrollStage=13; say("Checking duplicate fingerprint..."); }
+    else if (step == 14) { tftEnrollStage=14; say("Combining six captures into one template..."); }
     else if (step == 15) {
+      tftEnrollStage=15;
       const uint16_t expectedLogical = activeTemplate == 1 ? firstSlot(activeStudent) : secondSlot(activeStudent);
       const uint16_t expectedSensorId = logicalToSensorId(expectedLogical);
       if (id != expectedSensorId) { failOperation(0xFE,"AutoEnroll (wrong returned storage ID)"); return; }
@@ -1255,6 +1299,7 @@ void handleStudentLookup() {
   server.send(404, "application/json", "{\"ok\":false,\"error\":\"Student not found in the downloaded roster.\"}");
 }
 
+bool adminAllowed(); // forward declaration for the roster lookup handler
 bool adminAllowed(){
   if(strlen(SPA_ADMIN_KEY)<16){server.send(503,"text/plain","Configure a strong SPA_ADMIN_KEY first.");return false;}
   const String received=server.header("X-Device-Admin");
