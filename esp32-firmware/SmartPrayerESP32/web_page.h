@@ -86,7 +86,7 @@ Enable secondary fingerprint (a different finger)
 <div class="scroll"><table><thead><tr><th>Uptime</th><th>Result</th><th>Student ID</th><th>Slot</th><th>Score</th><th>Process (ms)</th></tr></thead><tbody id="logBody"><tr id="empty"><td colspan="6">No scans recorded yet.</td></tr></tbody></table></div>
 </section>
 <section class="card"><h2>Test buzzer sounds</h2><div class="buttons"><button class="gray" onclick="testSound('capture')">Scan chirp</button><button class="gray" onclick="testSound('success')">Success</button><button class="gray" onclick="testSound('fail')">Failure</button><button class="gray" onclick="testSound('register')">Registration melody</button></div></section>
-<footer>Offline Wi-Fi: SmartPrayer-Setup · http://192.168.4.1 · Student logs are temporary test data</footer>
+<footer>Connect your laptop to the same phone hotspot as the ESP32. Open the ESP32 IP shown in Serial Monitor. Student logs are temporary test data.</footer>
 <script>
 let busy=false,lastSeq=0,fetchingLog=false,settingsLoaded=false;
 let adminKey='';
