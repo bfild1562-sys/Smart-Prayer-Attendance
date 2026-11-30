@@ -133,11 +133,11 @@ function logs(){
  document.querySelector('[name=log_from]').onchange=e=>{logFrom=e.target.value;logs();};document.querySelector('[name=log_to]').onchange=e=>{logTo=e.target.value;logs();};
 }
 function staffPage(){
- refreshData();const members=api('staffList'),invitations=api('invitations'),activity=api('activity');
- layout('staff','Manage staff-only registration and see who changed records.',
- `<div class="card"><h2>Staff invitation codes</h2><p>Generate a single-use code valid for seven days. Give it privately to an authorized staff member.</p>${button('Generate registration code','invite-generate')}${lastInvite?`<div style="margin-top:12px"><small>Copy this code now — it will not be shown again.</small><div class="codebox">${esc(lastInvite)}</div></div>`:''}<div class="footer-note">Codes work only on this Android device. A central backend is needed before staff can register on multiple phones.</div>${invitations.length?invitations.slice(0,12).map(i=>`<div class="list-item row between"><div><span class="pill ${i.used?'ok':i.revoked?'gray':Date.now()>i.expires?'red':'warn'}">${i.used?'Used':i.revoked?'Revoked':Date.now()>i.expires?'Expired':'Available'}</span><br><small>Expires ${dateText(i.expires)}</small></div>${!i.used&&!i.revoked&&Date.now()<=i.expires?button('Revoke','invite-revoke',{id:i.id,style:'danger',small:true}):''}</div>`).join(''):''}</div>`+
- `<div class="card"><h2>Registered staff</h2>${members.map(s=>`<div class="list-item row between"><div><strong>${esc(s.username)}</strong><br><small>${s.admin?'Administrator':'Staff'} · ${s.approved?'Enabled':'Disabled'}</small></div>${s.id===auth.id?'':s.admin?'':button(s.approved?'Disable':'Enable','staff-toggle',{id:s.id,style:'secondary',small:true})}</div>`).join('')}</div>`+
- `<div class="card"><h2>Recent staff activity</h2>${activity.length?activity.slice(0,50).map(a=>`<div class="list-item"><div class="row between"><strong>${esc(a.username)}</strong><small>${dateText(a.at)}</small></div><small>${esc(a.action)} · ${esc(a.subject)}</small></div>`).join(''):empty('No staff activity yet.')}</div>`);
+ refreshData();const members=api('staffList'),activity=api('activity');
+ layout('staff','All staff members have equal local access. Individual usernames remain in the audit history.',
+ '<div class="card"><h2>Staff accounts</h2><p>No central administrator or invitation approval is required. Each staff member creates a username and signs in with the shared institution password.</p>'+
+ members.map(s=>'<div class="list-item row between"><div><strong>'+esc(s.username)+'</strong><br><small>Staff member · '+(s.approved?'Enabled':'Disabled')+'</small></div></div>').join('')+'</div>'+
+ '<div class="card"><h2>Recent staff activity</h2>'+(activity.length?activity.slice(0,50).map(a=>'<div class="list-item"><div class="row between"><strong>'+esc(a.username)+'</strong><small>'+dateText(a.at)+'</small></div><small>'+esc(a.action)+' · '+esc(a.subject)+'</small></div>').join(''):empty('No staff activity yet.'))+'</div>');
 }
 function cloudPage(){
  refreshData();const c=api('centralStatus'),summary=c.summary||null;
