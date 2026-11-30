@@ -4,7 +4,7 @@ const root=document.querySelector('#main');
 const toast=document.querySelector('#msg');
 let page='login',auth=null,people=[],schedules=[],events=[],timer=null,toastTimer=null;
 let editStudent=null,editEvent=null,lastInvite='',reportMonth='',reportFilter='',logFrom='',logTo='',markDay='';
-let centralInvite='',centralFeedback='',newDeviceKey='';
+let centralInvite='',centralFeedback='',newDeviceCredential=null;
 const PRAYERS=['Fajr','Dhuhr','Asr','Maghrib','Isha'];
 const icons={dashboard:'◫',students:'♙',mark:'✓',schedule:'◷',events:'✧',reports:'▤',staff:'♙',cloud:'☁',settings:'⚙'};
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -154,8 +154,8 @@ function cloudPage(){
  <div class="buttons">${button('Connect institution Google Drive','central-drive-connect')}${button('Back up now','central-drive-backup',{style:'secondary'})}</div>
  <div class="footer-note">Requires a deployed HTTPS server and a Google Cloud OAuth WEB client configured on that server.</div></div>`:'')+
  (c.connected && c.role==='admin'?`<div class="card"><h2>ESP32 attendance devices</h2><p>Create an authenticated device identity for the ESP32. Enter its one-time key in the firmware configuration (not in a public GitHub repository).</p>
- <form id="device-create-form">${field('Device name','name','Main prayer hall','text','required maxlength="100"')}<button class="btn" type="submit">Create ESP32 device key</button></form>
- ${newDeviceKey?`<div class="codebox">${esc(newDeviceKey)}</div><small>Copy now. This key will not be displayed again.</small>`:''}
+ <form id="device-create-form">${field('Device name','name','Main prayer hall','text','required maxlength="100"')}<button class="btn" type="submit">Create ESP32 device credential</button></form>
+ ${newDeviceCredential?`<div class="goodbox" style="margin-top:12px"><strong>Device credential created</strong><p>Save both values now. The API key is shown only once and cannot be recovered from the server.</p><div class="list-item"><strong>Device ID</strong><div class="codebox" style="overflow-wrap:anywhere">${esc(newDeviceCredential.device_id)}</div><button class="btn secondary" type="button" data-act="copy-device-id">Copy Device ID</button></div><div class="list-item"><strong>Device API key</strong><div class="codebox" style="overflow-wrap:anywhere">${esc(newDeviceCredential.device_key)}</div><button class="btn secondary" type="button" data-act="copy-device-key">Copy API key</button></div></div>`:''}
  ${(c.devices||[]).map(d=>`<div class="list-item"><strong>${esc(d.name)}</strong><br><small>ID ${esc(d.id)} · ${d.enabled?'Enabled':'Disabled'} · Last seen ${d.last_seen?dateText(d.last_seen*1000):'Never'}</small></div>`).join('')}</div>`:'')+
  `<div class="card"><h2>Institution cloud</h2><p>Signed-in staff share central student and attendance records. The administrator manages the server and its Google Drive backup settings. Local records remain usable without internet.</p></div>`);
 }
@@ -199,6 +199,8 @@ document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b)
  case 'central-refresh':api('centralRefresh');showToast('Loading central overview…');break;
  case 'central-upload':if(confirm('Upload local records to the central institution server? Conflicts will stop, not overwrite records.')){api('centralUpload');showToast('Uploading…');}break;
  case 'central-invite':api('centralInvite');showToast('Generating central invitation…');break;
+ case 'copy-device-id':if(newDeviceCredential?.device_id){api('copyText',{text:newDeviceCredential.device_id});showToast('Device ID copied.');}break;
+ case 'copy-device-key':if(newDeviceCredential?.device_key){api('copyText',{text:newDeviceCredential.device_key});showToast('Device API key copied.');}break;
  case 'central-disconnect':api('centralLogout');centralInvite='';cloudPage();break;
  case 'drive-connect':api('driveConnect');showToast('Opening Google Drive authorization…');break;
  case 'copy-signing':api('copySigning');showToast('SHA-1 copied to clipboard.');break;
@@ -245,7 +247,7 @@ document.addEventListener('submit',e=>{e.preventDefault();let form=e.target,d=Ob
 document.addEventListener('submit',e=>{if(!e.target.classList.contains('schedule-form'))return;e.preventDefault();try{let d=Object.fromEntries(new FormData(e.target));api('scheduleSave',{...d,prayer:e.target.dataset.prayer,late_minutes:Number(d.late_minutes)});schedulePage();showToast('Schedule saved permanently.');}catch(err){showToast(err.message);}});
 window.onCentralUpdate=(event,data)=>{
  if(event==='invite'){centralInvite=data.code;centralFeedback='Invitation generated; share it securely.';}
- else if(event==='deviceCreated'){newDeviceKey='Device '+data.device_id+' · Key '+data.device_key;centralFeedback='Device credential generated. Copy it now.';}
+ else if(event==='deviceCreated'){newDeviceCredential={device_id:data.device_id,device_key:data.device_key};centralFeedback='ESP32 device credential created. Copy and save both values now.';}
  else if(event==='error'){centralFeedback=data.message||'Cloud error';}
  else if(event==='progress'||event==='uploaded'||event==='registered'){centralFeedback=data.message||'Cloud update';}
  else if(event==='success'){centralFeedback=data.message||'Success';}
