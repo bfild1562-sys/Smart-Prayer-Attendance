@@ -572,7 +572,7 @@ void clearLogs() {
   server.send(200,"text/plain","Log cleared. This only affects RAM logs.");
 }
 
-#include "web_page.h"awliteral";
+#include "web_page.h"
 
 
 void say(const String &s) { statusText = s; Serial.println(s); }
