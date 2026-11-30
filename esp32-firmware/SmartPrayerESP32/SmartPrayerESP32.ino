@@ -63,6 +63,10 @@ String lastMark="READY";
 String lastAdmission="";
 String lastStudentName="";
 bool tftEnrollment = false;
+bool tftResultScreen = false;
+bool tftResultSuccess = false;
+uint32_t tftResultUntil = 0;
+String tftResultMessage = "";
 uint16_t tftEnrollStudent = 0;
 uint8_t tftEnrollTemplate = 1;
 uint8_t tftEnrollProgress = 0;
@@ -169,6 +173,20 @@ void updateDeviceUI(){
   lastDisplay=millis();
   if(!lockSD())return;
   drawHeader();
+  if(tftResultScreen){
+    if((int32_t)(millis()-tftResultUntil)>=0) tftResultScreen=false;
+    else {
+      tft.fillRoundRect(5,28,tft.width()-10,92,6,tftResultSuccess?ST77XX_GREEN:ST77XX_RED);
+      tft.setTextColor(ST77XX_WHITE,tftResultSuccess?ST77XX_GREEN:ST77XX_RED);
+      tft.setTextSize(2);tft.setCursor(12,42);
+      tft.print(tftResultSuccess?"SUCCESS":"FAILED");
+      tft.setTextSize(1);tft.setCursor(12,70);
+      tft.print(matchStudentName(tftEnrollStudent).substring(0,22));
+      tft.setCursor(12,86);
+      tft.print(tftResultMessage.substring(0,24));
+      unlockSD();return;
+    }
+  }
   if(tftEnrollment){
     String nm = matchStudentName(tftEnrollStudent);
     String adm = matchStudentAdmission(tftEnrollStudent);
@@ -388,11 +406,11 @@ void playSound(uint8_t kind) {
     soundNotes = SOUND_REGISTER;
     soundLength = 2;
   } else if (kind == 7) {
-    soundNotes = SOUND_CAPTURE;
-    soundLength = sizeof(SOUND_CAPTURE) / sizeof(SOUND_CAPTURE[0]);
-  } else if (kind == 8) {
     soundNotes = SOUND_LATE;
     soundLength = sizeof(SOUND_LATE) / sizeof(SOUND_LATE[0]);
+  } else if (kind == 8) {
+    soundNotes = SOUND_REGISTER;
+    soundLength = sizeof(SOUND_REGISTER) / sizeof(SOUND_REGISTER[0]);
   } else if (kind == 1) {
     soundNotes = SOUND_MATCH;
     soundLength = sizeof(SOUND_MATCH) / sizeof(SOUND_MATCH[0]);
@@ -752,6 +770,12 @@ void setRing(uint8_t color) {
 
 void finish(const String &message, const String &style) {
   state = ST_IDLE;
+  if(tftEnrollment){
+    tftResultScreen = true;
+    tftResultSuccess = style == "ok";
+    tftResultMessage = message;
+    tftResultUntil = millis() + 3000UL;
+  }
   tftEnrollment = false;
   statusStyle = style;
   say(message);
@@ -1105,6 +1129,7 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
       stateStart = millis();
       recount();
       if (activeTemplate == 1 && templatesWanted == 2) {
+        tftEnrollStage = 2;
         say("PRIMARY SAVED in logical slot " + String(logicalSlot) + ". REMOVE finger, then use the OTHER finger.");
         playSound(8);
       } else {
