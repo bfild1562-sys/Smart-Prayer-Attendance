@@ -61,6 +61,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: smart-prayer-esp32-firmware
-          path: build/esp32/*.bin
+          path: |
+            build/esp32/*.bin
+            esp32-firmware/SmartPrayerESP32/SmartPrayerESP32.ino
           if-no-files-found: error
           retention-days: 14
