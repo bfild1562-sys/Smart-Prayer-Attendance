@@ -179,18 +179,29 @@ final class AttendanceStore {
                         String day=local.toLocalDate().toString();
                         String time=String.format(java.util.Locale.US,"%02d:%02d",local.getHour(),local.getMinute());
                         String session=null,deadline="";int late=0,count=0;
+                        // A matching special event takes precedence over a daily prayer
+                        // when both windows overlap. Otherwise the same scan becomes
+                        // ambiguous and is silently excluded from event attendance.
+                        int prayerCount=0,eventCount=0;
+                        String prayerSession=null,prayerDeadline="";int prayerLate=0;
                         try(Cursor q=db.rawQuery("SELECT prayer,opens,deadline,ends,late_minutes FROM prayer_schedule WHERE opens<>'' AND deadline<>'' AND ends<>''",null)){
                             while(q.moveToNext())if(time.compareTo(q.getString(1))>=0&&time.compareTo(q.getString(3))<=0){
-                                count++;session="prayer:"+q.getString(0);deadline=q.getString(2);late=q.getInt(4);
+                                prayerCount++;prayerSession="prayer:"+q.getString(0);prayerDeadline=q.getString(2);prayerLate=q.getInt(4);
                             }
                         }
+                        String eventSession=null,eventDeadline="";int eventLate=0;
                         try(Cursor q=db.rawQuery("SELECT id,opens,deadline,ends,late_minutes,group_name FROM special_events WHERE event_date=? AND active=1",new String[]{day})){
                             while(q.moveToNext()){
                                 String target=q.getString(5);if(!target.isEmpty()&&!target.equalsIgnoreCase(group))continue;
                                 if(time.compareTo(q.getString(1))>=0&&time.compareTo(q.getString(3))<=0){
-                                    count++;session="event:"+q.getString(0);deadline=q.getString(2);late=q.getInt(4);
+                                    eventCount++;eventSession="event:"+q.getString(0);eventDeadline=q.getString(2);eventLate=q.getInt(4);
                                 }
                             }
+                        }
+                        if(eventCount>0){
+                            count=eventCount;session=eventSession;deadline=eventDeadline;late=eventLate;
+                        }else{
+                            count=prayerCount;session=prayerSession;deadline=prayerDeadline;late=prayerLate;
                         }
                         if(count==0){outcome="NO_MATCHING_SESSION";unmatched++;}
                         else if(count>1){outcome="AMBIGUOUS_SESSION";ambiguous++;}
