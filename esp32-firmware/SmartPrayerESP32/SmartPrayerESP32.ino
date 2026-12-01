@@ -885,6 +885,14 @@ void doEnroll() {
 }
 
 void startIdentifyCommand() {
+  // A new finger scan begins only after the previous finger is lifted.
+  // Restore the waiting screen immediately so an old result is never shown
+  // while the next student is already being scanned.
+  if(tftResultScreen){
+    tftResultScreen=false;
+    drawHeader();
+    lastTftFrame="";
+  }
   setRing(FINGERPRINT_LED_BLUE);
   uint16_t slotsToSearch = sensorCapacity;
   if (slotsToSearch == 0 || slotsToSearch > 1500) slotsToSearch = 1500;
