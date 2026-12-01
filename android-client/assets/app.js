@@ -37,19 +37,14 @@ function layout(name,subtitle,content){
  `<div class="shell"><div class="page-intro"><div class="eyebrow">Smart Prayer / ${esc(name)}</div><h1>${esc(name==='schedule'?'Prayer schedules':name==='mark'?'Manual attendance':name==='settings'?'Device & settings':name==='dashboard'?'Dashboard':name==='students'?'Student register':name==='events'?'Special events':name==='reports'?'Reports & logs':name==='cloud'?'Central staff & sync':'Staff management')}</h1><p>${esc(subtitle)}</p></div>${content}</div>`;
 }
 function access(mode='login'){
- clearTicker();page=mode;auth=api('state');if(auth.unlocked){refreshData();dashboard();return;}
- let bootstrap=!!auth.first;
- if(bootstrap&&mode==='login')mode='signup';
- const signup=mode==='signup';
- const heading=bootstrap?'First staff setup':(signup?'Staff registration':'Staff login');
- const instruction=bootstrap
-  ?'Create the first staff username and choose the shared institution password. Every staff member will use this same password.'
-  :(signup?'Create a staff username using the shared institution password supplied by the institution.':'Sign in with your staff username and the shared institution password.');
- root.innerHTML=`<div class="auth-bg"><div class="auth-top"><div class="eyebrow" style="color:#bbd5f7">STAFF ONLY</div><h1><img class="brand-icon" src="mosque.png" alt=""> Smart Prayer Attendance</h1><p>Secure local access to prayer attendance and student records.</p></div><div class="auth-card"><h2>${heading}</h2><p>${instruction}</p><form id="${signup?'signup':'login'}">`+
- field('Username','username','','text','maxlength="60" autocomplete="username" autocapitalize="none"')+
- field('Shared institution password','password','','password',`minlength="${signup?8:1}" maxlength="128" autocomplete="${signup?'new-password':'current-password'}"`)+
- (signup?field('Confirm shared password','confirm','','password','minlength="8" maxlength="128" autocomplete="new-password"'):'<label class="remember"><input type="checkbox" name="remember"> Keep me signed in on this device</label>')+
- `<button class="btn wide" type="submit">${bootstrap?'Create first staff account':(signup?'Create staff account':'Log in')}</button></form><div class="auth-foot"><button data-act="${signup?'login-page':'signup-page'}">${signup?'Back to login':'Create staff account'}</button></div></div></div>`;
+ clearTicker();page='login';auth=api('state');if(auth.unlocked){refreshData();dashboard();return;}
+ const bootstrap=!!auth.first;
+ const heading=bootstrap?'First staff setup':'Staff login';
+ const instruction='Enter a staff username to open Smart Prayer. This TEST build does not ask for a password. A new username is added automatically on this phone.';
+ root.innerHTML=`<div class="auth-bg"><div class="auth-top"><div class="eyebrow" style="color:#bbd5f7">STAFF ONLY · TEST ACCESS</div><h1><img class="brand-icon" src="mosque.png" alt=""> Smart Prayer Attendance</h1><p>Local attendance and student records.</p></div><div class="auth-card"><h2>${heading}</h2><p>${instruction}</p><form id="login">`+
+ field('Staff username','username','','text','required maxlength="60" autocomplete="username" autocapitalize="none"')+
+ '<label class="remember"><input type="checkbox" name="remember" checked> Keep me signed in on this device</label>'+
+ '<button class="btn wide" type="submit">Enter app</button></form></div></div>';
 }
 function phase(s,now=clockNow()){
  if(!s.opens||!s.deadline||!s.ends)return {kind:'unset',label:'SCHEDULE NOT SET',left:0};
@@ -277,7 +272,7 @@ function logs(){
 function staffPage(){
  refreshData();const members=api('staffList'),activity=api('activity');
  layout('staff','All staff members have equal local access. Individual usernames remain in the audit history.',
- '<div class="card"><h2>Staff accounts</h2><p>No central administrator or invitation approval is required. Each staff member creates a username and signs in with the shared institution password.</p>'+
+ '<div class="card"><h2>Staff accounts</h2><p>TEST MODE: each staff member can enter a username without a password. New usernames are added automatically on this phone.</p>'+
  members.map(s=>'<div class="list-item row between"><div><strong>'+esc(s.username)+'</strong><br><small>Staff member · '+(s.approved?'Enabled':'Disabled')+'</small></div></div>').join('')+'</div>'+
  '<div class="card"><h2>Recent staff activity</h2>'+(activity.length?activity.slice(0,50).map(a=>'<div class="list-item"><div class="row between"><strong>'+esc(a.username)+'</strong><small>'+dateText(a.at)+'</small></div><small>'+esc(a.action)+' · '+esc(a.subject)+'</small></div>').join(''):empty('No staff activity yet.'))+'</div>');
 }
@@ -355,7 +350,7 @@ document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b)
  if(action==='device-import'){if(!confirm('Import the ESP32 SD attendance journal? Existing attendance records will not be overwritten.'))return;let r=api('deviceImport');showToast('Import complete: '+r.attendance_marked+' marked, '+r.duplicates+' duplicates, '+r.unmapped+' unmapped, '+r.no_session_or_outside_window+' outside/no session, '+r.clock_not_set+' without clock.');return;}
  if(['dashboard','students','mark','schedule','events','reports','staff','cloud','settings'].includes(action)){go(action);return;}
  switch(action){
- case 'login-page':access('login');break;case'signup-page':access('signup');break;
+ case 'login-page':access('login');break;
  case 'logout':stopScheduleMonitor();api('lock');access();break;
  case 'central-drive-connect':api('centralDriveConnect');showToast('Opening institution Google authorization…');break;
  case 'central-drive-backup':api('centralDriveBackup');showToast('Starting encrypted institution backup…');break;
@@ -387,7 +382,7 @@ document.addEventListener('click',e=>{let b=e.target.closest('[data-act]');if(b)
 });
 document.addEventListener('submit',e=>{e.preventDefault();let form=e.target,d=Object.fromEntries(new FormData(form));try{switch(form.id){
  case 'login':api('login',{...d,remember:d.remember==='on'});lastInvite='';refreshData();dashboard();break;
- case 'signup':if(d.password!==d.confirm)throw Error('Passwords do not match.');let r=api('signup',d);access('login');showToast(r);break;
+ 
  case 'fingerprint-registration-form':{let admission=d.admission.trim();if(!admission)throw Error('Enter the student index number.');api('deviceEnrollByAdmission',{admission,secondary:d.secondary==='on'});showToast('Fingerprint sampling started for index '+admission+'. Follow the sensor prompts.');}break;
  case 'central-login-form':centralFeedback='';api('centralLogin',d);form.elements.namedItem('password').value='';showToast('Contacting institution server…');break;
  case 'device-create-form':api('centralCreateDevice',d);showToast('Creating secure ESP32 device credential…');break;
