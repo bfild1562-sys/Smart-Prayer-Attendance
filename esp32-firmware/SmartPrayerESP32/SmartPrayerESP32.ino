@@ -51,6 +51,10 @@ RTC_DS3231 rtc;
 Adafruit_ST7735 tft(PIN_TFT_CS,PIN_TFT_DC,PIN_TFT_RST);
 SemaphoreHandle_t sdMutex;
 bool sdOK=false,rtcOK=false;
+String sdLastError="Not initialized";
+uint32_t lastSDRetryAt=0;
+uint32_t sdSuccessfulRecords=0;
+size_t sdLastFileSize=0;
 String lastMark="READY";
 String lastAdmission="";
 String lastStudentName="";
@@ -85,11 +89,43 @@ void updateDeviceUI();
 
 static bool lockSD(){return sdMutex && xSemaphoreTake(sdMutex,pdMS_TO_TICKS(1500))==pdTRUE;}
 static void unlockSD(){xSemaphoreGive(sdMutex);}
+
+// Mount/recover the SD card without disturbing the fingerprint UART.
+// Retried periodically from loop() if the card is removed or unavailable.
+bool ensureSD(){
+  if(sdOK) return true;
+  lastSDRetryAt=millis();
+  if(!sdMutex) return false;
+  digitalWrite(PIN_TFT_CS,HIGH);
+  digitalWrite(PIN_SD_CS,HIGH);
+  if(!SD.begin(PIN_SD_CS,SPI,1000000)){
+    sdOK=false;
+    sdLastError="SD.begin failed (check FAT32 card, power, CS GPIO5, SCK18, MISO19, MOSI23)";
+    Serial.println(sdLastError);
+    return false;
+  }
+  uint8_t type=SD.cardType();
+  if(type==CARD_NONE){
+    SD.end(); sdOK=false; sdLastError="No SD card detected";
+    Serial.println(sdLastError); return false;
+  }
+  if(!SD.exists(attendanceFile)){
+    File created=SD.open(attendanceFile,FILE_WRITE);
+    if(!created){SD.end();sdOK=false;sdLastError="Mounted, but could not create /attendance.jsonl";Serial.println(sdLastError);return false;}
+    created.flush();created.close();
+  }
+  File check=SD.open(attendanceFile,FILE_READ);
+  if(!check){SD.end();sdOK=false;sdLastError="Mounted, but /attendance.jsonl cannot be opened";Serial.println(sdLastError);return false;}
+  sdLastFileSize=check.size();check.close();
+  sdOK=true;sdLastError="";
+  Serial.printf("SD READY: type=%u, attendance.jsonl=%u bytes\\n",type,(unsigned)sdLastFileSize);
+  return true;
+}
 static String matchStudentAdmission(int number){ return String(number); }
 static String matchStudentName(int number){ return "Student " + String(number); }
 
 String recordAttendance(uint16_t slot,uint16_t confidence){
-  if(!sdOK)return "SD ERROR";
+  if(!ensureSD())return "SD ERROR";
   const uint16_t studentNumber=studentFromSlot(slot);
   const uint32_t unixTime=(rtcOK && !rtc.lostPower()) ? rtc.now().unixtime() : 0;
   StaticJsonDocument<384> doc;
@@ -103,10 +139,20 @@ String recordAttendance(uint16_t slot,uint16_t confidence){
   String line; serializeJson(doc,line); line += '\n';
   if(!lockSD())return "SD BUSY";
   File file=SD.open(attendanceFile,FILE_APPEND);
-  if(!file){unlockSD();return "SD WRITE ERROR";}
-  const size_t written=file.print(line);
-  file.flush(); file.close(); unlockSD();
-  if(written!=line.length())return "SD WRITE INCOMPLETE";
+  if(!file){unlockSD();sdLastError="Could not open /attendance.jsonl for append";sdOK=false;return "SD OPEN ERROR";}
+  const size_t before=file.size();
+  const size_t written=file.write((const uint8_t*)line.c_str(),line.length());
+  file.flush();
+  const size_t after=file.size();
+  file.close();
+  unlockSD();
+  if(written!=line.length() || after!=before+line.length()){
+    sdLastError="Attendance write verification failed";
+    return "SD WRITE INCOMPLETE";
+  }
+  sdLastFileSize=after;
+  sdSuccessfulRecords++;
+  sdLastError="";
   lastAdmission=String(studentNumber);
   lastStudentName=matchStudentName(studentNumber);
   lastMark="RECORDED";
@@ -354,9 +400,8 @@ void initHardware(){
   tft.initR(INITR_BLACKTAB);
   tft.setRotation(1);
   drawHeader();
-  sdOK=SD.begin(PIN_SD_CS,SPI,4000000);
-  if(sdOK){Serial.println("SD card: OK"); if(!SD.exists("/attendance.jsonl")){File f=SD.open("/attendance.jsonl",FILE_WRITE);if(f)f.close();}}
-  else Serial.println("SD card: FAILED - check FAT32 card, CS GPIO5 and wiring");
+  sdOK=false;
+  ensureSD();
   Wire.begin(21,22);rtcOK=rtc.begin();
   if(rtcOK && rtc.lostPower())Serial.println("RTC time is not set. Set the clock from the Android app.");
 }
@@ -810,6 +855,10 @@ void sendStatus() {
   json += ",\"search_ms\":" + String(searchMs);
   json += ",\"style\":\"" + statusStyle + "\"";
   // statusText has no unescaped quoted strings or backslashes in our messages.
+  json += ",\"sd_ready\":" + String(sdOK ? "true" : "false");
+  json += ",\"sd_file_bytes\":" + String((unsigned long)sdLastFileSize);
+  json += ",\"sd_records_written\":" + String((unsigned long)sdSuccessfulRecords);
+  json += ",\"sd_error\":\"" + sdLastError + "\"";
   json += ",\"message\":\"" + statusText + "\"}";
   server.sendHeader("Cache-Control","no-store");
   server.send(200,"application/json",json);
@@ -1543,6 +1592,16 @@ void setup() {
   const char* headers[]={"X-Device-User","X-Device-Password"};server.collectHeaders(headers,2);
   server.on("/",HTTP_GET,[](){server.send_P(200,"text/html",PAGE);});
   server.on("/status",HTTP_GET,sendStatus);
+  server.on("/sd-info",HTTP_GET,[](){
+    if(!adminAllowed())return;
+    if(!sdOK)ensureSD();
+    String j="{\"ready\":"+String(sdOK?"true":"false")+
+      ",\"file\":\"/attendance.jsonl\",\"bytes\":"+String((unsigned long)sdLastFileSize)+
+      ",\"records_written\":"+String((unsigned long)sdSuccessfulRecords)+
+      ",\"error\":\""+sdLastError+"\"}";
+    server.sendHeader("Cache-Control","no-store");
+    server.send(sdOK?200:503,"application/json",j);
+  });
   server.on("/student-lookup",HTTP_GET,handleStudentLookup);
   server.on("/settings/secondary",HTTP_POST,[](){
     if(!adminAllowed()) return;
@@ -1569,6 +1628,7 @@ void setup() {
 }
 void loop() {
   server.handleClient();
+  if(!sdOK && millis()-lastSDRetryAt>=5000UL) ensureSD();
   if (state == ST_ENROLL_ACTIVE || state == ST_IDENTIFY_ACTIVE || state == ST_CANCELING) processRx();
   processState();
   sensorHealthTask();
