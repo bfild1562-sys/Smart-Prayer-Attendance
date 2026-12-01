@@ -38,12 +38,18 @@ function layout(name,subtitle,content){
 }
 function access(mode='login'){
  clearTicker();page=mode;auth=api('state');if(auth.unlocked){refreshData();dashboard();return;}
- const signup=mode==='signup';let bootstrap=auth.first;
- root.innerHTML=`<div class="auth-bg"><div class="auth-top"><div class="eyebrow" style="color:#bbd5f7">STAFF ONLY</div><h1><img class="brand-icon" src="mosque.png" alt=""> Smart Prayer Attendance</h1><p>Secure local access to prayer attendance and student records.</p></div><div class="auth-card"><h2>${signup?'Staff registration':'Staff login'}</h2><p>${signup?'Create your staff username. All staff use the same institution password.':'Sign in with your staff username and the shared institution password.'}</p><form id="${signup?'signup':'login'}">`+
+ let bootstrap=!!auth.first;
+ if(bootstrap&&mode==='login')mode='signup';
+ const signup=mode==='signup';
+ const heading=bootstrap?'First staff setup':(signup?'Staff registration':'Staff login');
+ const instruction=bootstrap
+  ?'Create the first staff username and choose the shared institution password. Every staff member will use this same password.'
+  :(signup?'Create a staff username using the shared institution password supplied by the institution.':'Sign in with your staff username and the shared institution password.');
+ root.innerHTML=`<div class="auth-bg"><div class="auth-top"><div class="eyebrow" style="color:#bbd5f7">STAFF ONLY</div><h1><img class="brand-icon" src="mosque.png" alt=""> Smart Prayer Attendance</h1><p>Secure local access to prayer attendance and student records.</p></div><div class="auth-card"><h2>${heading}</h2><p>${instruction}</p><form id="${signup?'signup':'login'}">`+
  field('Username','username','','text','maxlength="60" autocomplete="username" autocapitalize="none"')+
- field('Password','password','','password',`minlength="${signup?8:1}" maxlength="128" autocomplete="${signup?'new-password':'current-password'}"`)+
- (signup?field('Confirm password','confirm','','password','minlength="8" maxlength="128"'):'<label class="remember"><input type="checkbox" name="remember"> Keep me signed in on this device</label>')+
- `<button class="btn wide" type="submit">${signup?'Create staff account':'Log in'}</button></form><div class="auth-foot"><button data-act="${signup?'login-page':'signup-page'}">${signup?'Back to login':'Create staff account'}</button></div></div></div>`;
+ field('Shared institution password','password','','password',`minlength="${signup?8:1}" maxlength="128" autocomplete="${signup?'new-password':'current-password'}"`)+
+ (signup?field('Confirm shared password','confirm','','password','minlength="8" maxlength="128" autocomplete="new-password"'):'<label class="remember"><input type="checkbox" name="remember"> Keep me signed in on this device</label>')+
+ `<button class="btn wide" type="submit">${bootstrap?'Create first staff account':(signup?'Create staff account':'Log in')}</button></form><div class="auth-foot"><button data-act="${signup?'login-page':'signup-page'}">${signup?'Back to login':'Create staff account'}</button></div></div></div>`;
 }
 function phase(s,now=clockNow()){
  if(!s.opens||!s.deadline||!s.ends)return {kind:'unset',label:'SCHEDULE NOT SET',left:0};
