@@ -163,8 +163,22 @@ final class AttendanceStore {
                 row.put("event_key",key);row.put("device_id",device);row.put("sequence",sequence);row.put("student_number",studentNo);
                 row.put("slot",slot);row.put("confidence",confidence);row.put("timestamp_ms",timestamp);row.put("raw_json",line);
                 row.put("import_status","PENDING");row.put("imported_at",System.currentTimeMillis());
-                if(db.insertWithOnConflict("device_events",null,row,SQLiteDatabase.CONFLICT_IGNORE)<0){duplicates++;continue;}
-                added++;
+                boolean previouslySeen=false;
+                String previousOutcome="";
+                try(Cursor prior=db.rawQuery("SELECT import_status FROM device_events WHERE event_key=?",new String[]{key})){
+                    if(prior.moveToFirst()){previouslySeen=true;previousOutcome=prior.getString(0);}
+                }
+                if(previouslySeen){
+                    duplicates++;
+                    // Successful records stay idempotent. Unresolved events are retried on
+                    // every live import so a clock/schedule/roster correction can recover
+                    // them instead of permanently losing that fingerprint scan.
+                    if("PRESENT".equals(previousOutcome)||"RED_MARK".equals(previousOutcome)||
+                       "ATTENDANCE_ALREADY_EXISTS".equals(previousOutcome)) continue;
+                }else{
+                    if(db.insertWithOnConflict("device_events",null,row,SQLiteDatabase.CONFLICT_IGNORE)<0){duplicates++;continue;}
+                    added++;
+                }
                 String outcome="PENDING";
                 if(timestamp<=0){outcome="CLOCK_NOT_SET";clockUnset++;}
                 else if(studentNo<1||studentNo>750){outcome="INVALID_STUDENT_NUMBER";unmapped++;}
