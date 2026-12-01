@@ -472,6 +472,10 @@ uint8_t completedInTemplate = 0; // 0..6, counted from sensor step replies
 uint8_t templatesSaved = 0;
 uint8_t templatesWanted = 1; // Secondary template is optional.
 bool enrollSecondaryOnly = false;
+// Independent 1:N pre-check before enrollment: reject any finger already
+// stored anywhere in the sensor, including another student's slot.
+bool enrollDuplicateCheck = false;
+bool enrollStartPending = false;
 int matchedSlot = -1;
 int matchedStudent = -1;
 uint16_t matchConfidence = 0;
@@ -820,9 +824,14 @@ void startNativeEnroll(uint8_t templateNumber) {
   const uint16_t logicalSlot = templateNumber == 1 ? firstSlot(activeStudent) : secondSlot(activeStudent);
   const uint16_t sensorId = logicalToSensorId(logicalSlot);
   // Never overwrite IDs; duplicate-fingerprint detection is enabled for both fingers.
+  const uint8_t ENROLL_ALLOW_OVERWRITE_ID = 0;
+  const uint8_t ENROLL_ALLOW_DUPLICATE_FINGER = 0;
+  const uint8_t ENROLL_RETURN_STEP_STATUS = 1;
+  const uint8_t ENROLL_REQUIRE_FINGER_LIFT = 1;
   const uint8_t params[] = {
     (uint8_t)(sensorId >> 8), (uint8_t)sensorId,
-    0, 0, 1, 1
+    ENROLL_ALLOW_OVERWRITE_ID, ENROLL_ALLOW_DUPLICATE_FINGER,
+    ENROLL_RETURN_STEP_STATUS, ENROLL_REQUIRE_FINGER_LIFT
   };
   discardOldPackets();
   state = ST_ENROLL_ACTIVE;
@@ -886,6 +895,19 @@ void doEnroll() {
   matchConfidence = 0;
   searchMs = 0;
   setRing(FINGERPRINT_LED_PURPLE);
+  // First ask the sensor to identify this finger against every existing
+  // template. This independent check prevents duplicate enrollment even on
+  // sensor firmware variants that do not reliably enforce AutoEnroll flags.
+  if (storedCount > 0) {
+    enrollDuplicateCheck = true;
+    enrollStartPending = false;
+    rapidMode = false;
+    startIdentifyCommand();
+    server.send(200,"text/plain","Duplicate check started. Touch the finger once; if it is new, lift it and six-sample enrollment will begin.");
+    return;
+  }
+  enrollDuplicateCheck = false;
+  enrollStartPending = false;
   startNativeEnroll(enrollSecondaryOnly ? 2 : 1);
   server.send(200,"text/plain",enrollSecondaryOnly ? "Primary already exists. Registering the different secondary finger: 6 scans." : (templatesWanted == 1 ? "AutoEnroll started: 6 scans, one template." : "AutoEnroll started: 6 + 6 scans."));
 }
@@ -1209,6 +1231,44 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
     return;
   }
   if (state != ST_IDENTIFY_ACTIVE) return;
+  if (enrollDuplicateCheck) {
+    if (code == 0 && step < 3) {
+      if (step == 1) say("Checking whether this finger is already registered...");
+      else if (step == 2) say("Comparing against all saved fingerprints...");
+      return;
+    }
+    if (code == 0 && step == 3) {
+      enrollDuplicateCheck = false;
+      enrollStartPending = false;
+      const uint16_t logical = sensorIdToLogical(id);
+      const uint16_t existingStudent = validLogicalSlot(logical) ? studentFromSlot(logical) : 0;
+      state = ST_IDLE;
+      tftEnrollment = false;
+      setTftResult(false, existingStudent, "DUPLICATE FINGER", 4);
+      finish("REJECTED: This finger is already enrolled in slot " + String(logical) +
+             (existingStudent ? " (student " + String(existingStudent) + ")." : ".") +
+             " No new fingerprint was saved.", "error");
+      playSound(2);
+      return;
+    }
+    if (code == 0x09) {
+      // No existing template matched. Wait until the finger is lifted before
+      // starting the six-capture AutoEnroll command.
+      enrollDuplicateCheck = false;
+      enrollStartPending = true;
+      state = ST_WAIT_CLEAR;
+      stateStart = millis();
+      lastPoll = 0;
+      noFingerSamples = 0;
+      say("NEW FINGER CONFIRMED. Lift your finger; six-sample enrollment will start.");
+      return;
+    }
+    enrollDuplicateCheck = false;
+    enrollStartPending = false;
+    tftEnrollment = false;
+    failOperation(code, "Fingerprint duplicate pre-check");
+    return;
+  }
   if (code != 0) {
     searchMs = millis() - (firstCaptureAt ? firstCaptureAt : stateStart);
     matchedSlot = matchedStudent = -1;
@@ -1348,6 +1408,27 @@ void processState() {
       say("Recognition timed out; cancelling sensor command.");
     }
   } else if (state == ST_WAIT_CLEAR) {
+    if (enrollStartPending) {
+      if (millis() - lastPoll < 85) return;
+      lastPoll = millis();
+      uint8_t p = finger.getImage();
+      if (p == FINGERPRINT_NOFINGER) {
+        if (++noFingerSamples >= 2) {
+          enrollStartPending = false;
+          noFingerSamples = 0;
+          startNativeEnroll(enrollSecondaryOnly ? 2 : 1);
+        }
+      } else {
+        noFingerSamples = 0;
+        if (millis() - stateStart > 20000UL) {
+          enrollStartPending = false;
+          tftEnrollment = false;
+          finish("Enrollment cancelled: lift the finger after the duplicate check. No template was saved.", "error");
+          playSound(2);
+        }
+      }
+      return;
+    }
     if (!rapidMode && !identifyPending) {
       finish("Continuous recognition stopped.","working");
       return;
