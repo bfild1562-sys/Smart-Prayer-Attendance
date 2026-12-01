@@ -64,5 +64,6 @@ jobs:
           path: |
             build/esp32/*.bin
             esp32-firmware/SmartPrayerESP32/SmartPrayerESP32.ino
+            esp32-firmware/SmartPrayerESP32/web_page.h
           if-no-files-found: error
           retention-days: 14
