@@ -176,7 +176,7 @@ function syncAttendanceScanner(force=false){
 }
 function scannerMonitorRelease(){scheduleMonitorBusy=false;}
 function syncDeviceAttendance(force=false){
- if(deviceAttendanceBusy||!auth||!auth.unlocked||!auth.admin)return;
+ if(deviceAttendanceBusy||!auth||!auth.unlocked)return;
  deviceAttendanceBusy=true;
  try{
   const result=api('deviceImport');
