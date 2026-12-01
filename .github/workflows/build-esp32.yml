@@ -28,7 +28,18 @@ jobs:
       - name: Install ESP32 platform
         run: |
           arduino-cli core update-index
-          arduino-cli core install esp32:esp32@3.0.7
+          installed=0
+          for attempt in 1 2 3 4; do
+            if arduino-cli core install esp32:esp32@3.0.7; then
+              installed=1
+              break
+            fi
+            if [ "$attempt" -lt 4 ]; then
+              echo "Arduino ESP32 package download failed (attempt $attempt/4); retrying..."
+              sleep $((attempt * 10))
+            fi
+          done
+          test "$installed" -eq 1
 
       - name: Install firmware libraries
         run: |
