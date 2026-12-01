@@ -28,10 +28,17 @@ final class StaffAccounts {
         byte[] hash=MessageDigest.getInstance("SHA-256").digest(code.trim().getBytes(StandardCharsets.UTF_8));
         return enc(hash);
     }
+    private static final String PREF_SHARED_SALT="staffSharedSalt";
+    private static final String PREF_SHARED_DIGEST="staffSharedDigest";
+
     StaffAccounts(SQLiteDatabase db,SharedPreferences prefs){
         this.db=db;this.prefs=prefs;
-        // Every staff member has equal local access and the shared institution password.
-        db.execSQL("UPDATE staff SET salt=?,digest=?,admin=1,approved=1",new Object[]{SHARED_SALT,SHARED_DIGEST});
+        // Migrate accounts created by earlier app builds. New installations
+        // choose their own shared password during first staff registration.
+        if((!prefs.contains(PREF_SHARED_SALT)||!prefs.contains(PREF_SHARED_DIGEST))&&!first()){
+            prefs.edit().putString(PREF_SHARED_SALT,SHARED_SALT)
+                        .putString(PREF_SHARED_DIGEST,SHARED_DIGEST).commit();
+        }
         String saved=prefs.getString("rememberStaff","");
         try(Cursor c=db.rawQuery("SELECT id FROM staff WHERE id=? AND approved=1 AND archived=0",new String[]{saved})){
             if(c.moveToFirst())current=c.getString(0);
@@ -60,27 +67,61 @@ final class StaffAccounts {
     private static boolean matches(String pass,String salt,String digest)throws Exception{
         return MessageDigest.isEqual(MainActivity.hash(pass,Base64.decode(salt,0)),Base64.decode(digest,0));
     }
+    private boolean matchesSharedPassword(String pass)throws Exception{
+        String salt=prefs.getString(PREF_SHARED_SALT,null);
+        String digest=prefs.getString(PREF_SHARED_DIGEST,null);
+        return salt!=null&&digest!=null&&matches(pass,salt,digest);
+    }
     String signup(JSONObject d)throws Exception{
         String name=d.getString("username").trim();
         if(name.length()<1||name.length()>60||name.matches(".*[\\p{Cntrl}].*"))
             throw new IllegalArgumentException("Enter a username of 1–60 characters.");
         String pass=d.getString("password");
+        if(pass.length()<8||pass.length()>128)
+            throw new IllegalArgumentException("Use a shared staff password of 8–128 characters.");
         if(!pass.equals(d.getString("confirm")))throw new IllegalArgumentException("Passwords do not match.");
-        if(!matches(pass,SHARED_SALT,SHARED_DIGEST))
-            throw new IllegalArgumentException("Use the shared staff password supplied by the institution.");
+
+        boolean firstAccount=first();
+        String salt;
+        String digest;
+        if(firstAccount){
+            byte[] saltBytes=new byte[16];
+            new SecureRandom().nextBytes(saltBytes);
+            salt=enc(saltBytes);
+            digest=enc(MainActivity.hash(pass,saltBytes));
+        }else{
+            salt=prefs.getString(PREF_SHARED_SALT,null);
+            digest=prefs.getString(PREF_SHARED_DIGEST,null);
+            if(salt==null||digest==null)
+                throw new IllegalStateException("Shared staff password is not configured. Reopen the app to complete first-time setup.");
+            if(!matches(pass,salt,digest))
+                throw new IllegalArgumentException("Enter the shared institution password chosen by the first staff member.");
+        }
+
         String key=UUID.randomUUID().toString();
+        db.beginTransaction();
         try{
             db.execSQL("INSERT INTO staff(id,username,normalized,salt,digest,admin,approved) VALUES(?,?,?,?,?,?,?)",
-                new Object[]{key,name,name.toLowerCase(Locale.ROOT),SHARED_SALT,SHARED_DIGEST,1,1});
+                new Object[]{key,name,name.toLowerCase(Locale.ROOT),salt,digest,1,1});
+            if(firstAccount&&!prefs.edit().putString(PREF_SHARED_SALT,salt)
+                                          .putString(PREF_SHARED_DIGEST,digest).commit()){
+                db.delete("staff","id=?",new String[]{key});
+                throw new IllegalStateException("Could not save the shared institution password on this phone. Try again.");
+            }
+            db.setTransactionSuccessful();
         }catch(android.database.sqlite.SQLiteConstraintException e){
             throw new IllegalArgumentException("That username is already registered.");
+        }finally{
+            db.endTransaction();
         }
-        return "Staff account created. Log in with the shared staff password.";
+        return firstAccount
+            ? "First staff account created. This is now the shared institution password for all staff. Keep it safe."
+            : "Staff account created. Use the shared institution password to log in.";
     }
     void login(JSONObject d)throws Exception{
         checkRetry();
         String pass=d.getString("password");
-        if(pass.length()>128 || !matches(pass,SHARED_SALT,SHARED_DIGEST))incorrect();
+        if(pass.length()>128 || !matchesSharedPassword(pass))incorrect();
         try(Cursor c=db.rawQuery("SELECT id FROM staff WHERE normalized=? AND archived=0",
             new String[]{d.getString("username").trim().toLowerCase(Locale.ROOT)})){
             if(!c.moveToFirst())incorrect();
