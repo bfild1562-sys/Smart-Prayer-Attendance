@@ -67,6 +67,10 @@ uint8_t tftEnrollTemplate = 1;
 uint8_t tftEnrollProgress = 0;
 uint8_t tftEnrollStage = 1;
 String lastTftFrame = "";
+// Declared before the TFT UI so its renderer can inspect scanner state.
+enum State : uint8_t { ST_IDLE, ST_ENROLL_ACTIVE, ST_WAIT_LIFT, ST_IDENTIFY_ACTIVE, ST_WAIT_CLEAR, ST_CANCELING };
+State state = ST_IDLE;
+bool rapidMode = false;
 uint32_t nextSeq=0;
 static String attendanceFile="/attendance.jsonl";
 String adminUsername;
@@ -470,8 +474,6 @@ unsigned long searchMs = 0; // recognition processing time after capture progres
 unsigned long firstCaptureAt = 0;
 String statusText = "Starting...";
 String statusStyle = "working";
-enum State : uint8_t { ST_IDLE, ST_ENROLL_ACTIVE, ST_WAIT_LIFT, ST_IDENTIFY_ACTIVE, ST_WAIT_CLEAR, ST_CANCELING };
-State state = ST_IDLE;
 unsigned long stateStart = 0;
 unsigned long lastPoll = 0;
 // Packet parser for unsolicited multi-step 0x31/0x32 replies.
@@ -483,7 +485,6 @@ const uint8_t MATCH_SECURITY_LEVEL = 3; // Accuracy baseline. Do not lower casua
 
 // Continuous recognition (rapid testing). The sensor is only re-armed after
 // getImage() has reported NOFINGER twice, so a held finger is not counted twice.
-bool rapidMode = false;
 bool retryAfterCancel = false;
 uint8_t noFingerSamples = 0;
 uint16_t rapidMatches = 0;
