@@ -118,17 +118,39 @@ final class StaffAccounts {
             ? "First staff account created. This is now the shared institution password for all staff. Keep it safe."
             : "Staff account created. Use the shared institution password to log in.";
     }
+    // TEST BUILD: local staff access is username-only. No password is requested
+    // or checked. Unknown usernames are created as local administrators.
     void login(JSONObject d)throws Exception{
-        checkRetry();
-        String pass=d.getString("password");
-        if(pass.length()>128 || !matchesSharedPassword(pass))incorrect();
-        try(Cursor c=db.rawQuery("SELECT id FROM staff WHERE normalized=? AND archived=0",
-            new String[]{d.getString("username").trim().toLowerCase(Locale.ROOT)})){
-            if(!c.moveToFirst())incorrect();
-            String id=c.getString(0);
-            prefs.edit().remove("retry").remove("fails").putString("rememberStaff",d.optBoolean("remember")?id:"").commit();
-            current=id;
+        String name=d.optString("username","").trim();
+        if(name.length()<1||name.length()>60||name.matches(".*[\\p{Cntrl}].*"))
+            throw new IllegalArgumentException("Enter a username of 1–60 characters.");
+        String normalized=name.toLowerCase(Locale.ROOT);
+        String id=null;
+        try(Cursor c=db.rawQuery("SELECT id FROM staff WHERE normalized=?",new String[]{normalized})){
+            if(c.moveToFirst())id=c.getString(0);
         }
+        if(id==null){
+            byte[] saltBytes=new byte[16];
+            new SecureRandom().nextBytes(saltBytes);
+            String salt=enc(saltBytes);
+            String digest=enc(MainActivity.hash(UUID.randomUUID().toString(),saltBytes));
+            id=UUID.randomUUID().toString();
+            db.beginTransaction();
+            try{
+                db.execSQL("INSERT INTO staff(id,username,normalized,salt,digest,admin,approved,archived) VALUES(?,?,?,?,?,?,?,0)",
+                    new Object[]{id,name,normalized,salt,digest,1,1});
+                db.setTransactionSuccessful();
+            }catch(android.database.sqlite.SQLiteConstraintException e){
+                throw new IllegalArgumentException("That username is already registered. Try its exact spelling.");
+            }finally{
+                db.endTransaction();
+            }
+        }else{
+            // Username-only test access also re-enables a previously disabled or archived local account.
+            db.execSQL("UPDATE staff SET archived=0,approved=1 WHERE id=?",new Object[]{id});
+        }
+        prefs.edit().remove("retry").remove("fails").putString("rememberStaff",d.optBoolean("remember")?id:"").commit();
+        current=id;
     }
     private void requireAdmin()throws JSONException{if(!state().optBoolean("admin"))throw new IllegalStateException("Administrator access required.");}
     void requireAdminAccess()throws JSONException{requireAdmin();}
