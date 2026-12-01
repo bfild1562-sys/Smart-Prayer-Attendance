@@ -71,6 +71,9 @@ String lastTftFrame = "";
 enum State : uint8_t { ST_IDLE, ST_ENROLL_ACTIVE, ST_WAIT_LIFT, ST_IDENTIFY_ACTIVE, ST_WAIT_CLEAR, ST_CANCELING };
 State state = ST_IDLE;
 bool rapidMode = false;
+// An identify request received while a result is being displayed is queued.
+// It may start only after the result hold has ended AND the sensor is clear.
+bool identifyPending = false;
 uint32_t nextSeq=0;
 static String attendanceFile="/attendance.jsonl";
 String adminUsername;
@@ -234,7 +237,7 @@ static void setTftResult(bool success,uint16_t student,
   tftResultStudent=student;
   tftResultMessage=message;
   tftResultKind=kind;
-  tftResultUntil=millis()+1700UL;
+  tftResultUntil=millis()+2000UL;
   ++tftResultSequence;
   lastTftFrame="";
 }
@@ -890,14 +893,25 @@ void doEnroll() {
 }
 
 void startIdentifyCommand() {
-  // A new finger scan begins only after the previous finger is lifted.
-  // Restore the waiting screen immediately so an old result is never shown
-  // while the next student is already being scanned.
+  // Never interrupt a success/failure result before its full 2-second hold.
+  // A request arriving during that time is queued. The wait state will not
+  // query the sensor until the hold ends, then it waits for a clear sensor.
+  if(tftResultScreen && (int32_t)(tftResultUntil-millis())>0){
+    identifyPending=true;
+    state=ST_WAIT_CLEAR;
+    stateStart=millis();
+    lastPoll=0;
+    noFingerSamples=0;
+    statusStyle="working";
+    say("Showing the previous result for 2 seconds. Lift the finger; next scan will start after the screen clears.");
+    return;
+  }
   if(tftResultScreen){
     tftResultScreen=false;
     drawHeader();
     lastTftFrame="";
   }
+  identifyPending=false;
   setRing(FINGERPRINT_LED_BLUE);
   uint16_t slotsToSearch = sensorCapacity;
   if (slotsToSearch == 0 || slotsToSearch > 1500) slotsToSearch = 1500;
@@ -918,6 +932,7 @@ void startIdentifyCommand() {
 }
 
 void waitForNextFinger(const String &message, const String &style) {
+  identifyPending=false;
   if (!rapidMode) {
     finish(message, style);
     return;
@@ -960,6 +975,7 @@ void doRapidStart() {
 void doRapidStop() {
   if (!rapidMode) { server.send(200,"text/plain","Continuous recognition already stopped."); return; }
   rapidMode = false;
+  identifyPending = false;
   retryAfterCancel = false;
   if (state == ST_IDENTIFY_ACTIVE) {
     sendFP(0x30, nullptr, 0);
@@ -1113,6 +1129,7 @@ void doCancel() {
     server.send(200,"text/plain","Cancel requested.");
   } else if (state == ST_WAIT_CLEAR) {
     rapidMode = false;
+    identifyPending = false;
     finish("Continuous scanning stopped.","working");
     server.send(200,"text/plain","Stopped.");
   } else if (state == ST_WAIT_LIFT) {
@@ -1333,16 +1350,21 @@ void processState() {
       say("Recognition timed out; cancelling sensor command.");
     }
   } else if (state == ST_WAIT_CLEAR) {
-    if (!rapidMode) {
+    if (!rapidMode && !identifyPending) {
       finish("Continuous recognition stopped.","working");
       return;
     }
+    // The result screen owns the sensor for the complete 2-second display.
+    // Do not call getImage() here: a finger placed during the hold is ignored.
+    if (tftResultScreen && (int32_t)(tftResultUntil-millis())>0) return;
     if (millis() - lastPoll < 85) return;
     lastPoll = millis();
     uint8_t p = finger.getImage();
     if (p == FINGERPRINT_NOFINGER) {
       if (++noFingerSamples >= 2) startIdentifyCommand();
     } else {
+      // A finger was placed during the result hold (or is still present).
+      // Keep waiting until it is lifted; require a fresh placement to scan.
       noFingerSamples = 0;
       if (millis() - stateStart > 6500UL && (millis() - stateStart < 6700UL))
         say("Please lift your finger before the next student scans.");
