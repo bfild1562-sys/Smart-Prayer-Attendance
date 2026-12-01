@@ -4,6 +4,7 @@ const root=document.querySelector('#main');
 const toast=document.querySelector('#msg');
 let page='login',auth=null,people=[],schedules=[],events=[],timer=null,toastTimer=null;
 let scheduleMonitorTimer=null,scheduleMonitorBusy=false,scannerAutoManaged=false,scannerAutoKey='';
+let deviceAttendanceTimer=null,deviceAttendanceBusy=false;
 let scannerLastCheck=0,scannerLastConnectRequest=0,scannerUiState='unknown',scannerUiDetail='Checking ESP32 connection…';
 let editStudent=null,editEvent=null,lastInvite='',reportMonth='',reportFilter='',logFrom='',logTo='',markDay='';
 let centralInvite='',centralFeedback='',newDeviceKey='';
@@ -136,7 +137,7 @@ function syncAttendanceScanner(force=false){
   return;
  }
 
- if(!force&&now-scannerLastCheck<3500)return;
+ if(!force&&now-scannerLastCheck<1000)return;
  scannerLastCheck=now;scheduleMonitorBusy=true;
  try{
   const status=api('deviceStatus');
@@ -174,13 +175,38 @@ function syncAttendanceScanner(force=false){
  }finally{scannerMonitorRelease();}
 }
 function scannerMonitorRelease(){scheduleMonitorBusy=false;}
+function syncDeviceAttendance(force=false){
+ if(deviceAttendanceBusy||!auth||!auth.unlocked||!auth.admin)return;
+ deviceAttendanceBusy=true;
+ try{
+  const result=api('deviceImport');
+  const marked=Number(result.attendance_marked||0);
+  if(marked>0){
+   showToast(marked+' fingerprint attendance record'+(marked===1?'':'s')+' imported automatically.');
+   if(page==='dashboard')dashboard();
+  }
+ }catch(err){
+  const message=String(err.message||err);
+  // An empty SD journal is normal before the first fingerprint scan. Keep
+  // polling quietly while disconnected or while the device is unavailable.
+  if(!/HTTP 404|No attendance records yet|ESP32 Wi-Fi is not connected|network is unavailable/i.test(message)){
+   scannerUiDetail='Attendance sync will retry automatically: '+message;
+  }
+ }finally{deviceAttendanceBusy=false;}
+}
 function ensureScheduleMonitor(){
- if(scheduleMonitorTimer)return;
- syncAttendanceScanner(true);
- scheduleMonitorTimer=setInterval(()=>syncAttendanceScanner(false),5000);
+ if(!scheduleMonitorTimer){
+  syncAttendanceScanner(true);
+  scheduleMonitorTimer=setInterval(()=>syncAttendanceScanner(false),1000);
+ }
+ if(!deviceAttendanceTimer){
+  syncDeviceAttendance(true);
+  deviceAttendanceTimer=setInterval(()=>syncDeviceAttendance(false),10000);
+ }
 }
 function stopScheduleMonitor(){
  if(scheduleMonitorTimer){clearInterval(scheduleMonitorTimer);scheduleMonitorTimer=null;}
+ if(deviceAttendanceTimer){clearInterval(deviceAttendanceTimer);deviceAttendanceTimer=null;}
  if(scannerAutoManaged){
   try{const status=api('deviceStatus');if(status.rapid)api('deviceScanStop');}catch(e){}
  }
@@ -408,7 +434,7 @@ document.addEventListener('submit',e=>{e.preventDefault();let form=e.target,d=Ob
  case 'event-save':api('eventSave',{...d,id:editEvent?.id||'',late_minutes:Number(d.late_minutes)});editEvent=null;eventPage();showToast('Special event saved.');break;
  }}catch(err){showToast(err.message);}});
 document.addEventListener('submit',e=>{if(!e.target.classList.contains('schedule-form'))return;e.preventDefault();try{let d=Object.fromEntries(new FormData(e.target));api('scheduleSave',{...d,prayer:e.target.dataset.prayer,late_minutes:Number(d.late_minutes)});schedulePage();showToast('Schedule saved permanently.');}catch(err){showToast(err.message);}});
-window.onDeviceConnected=(data,success)=>{if(success){let status;try{status=JSON.parse(data);}catch(e){status={};}showToast('ESP32 connected. Sensor '+(status.connected?'ready':'not detected')+' · '+(status.stored||0)+'/'+(status.capacity||0)+' templates. '+(status.clock_message||''));syncAttendanceScanner(true);}else{showToast('ESP32 connection failed: '+data);setScannerPanel('error','ESP32 connection failed: '+data);}};
+window.onDeviceConnected=(data,success)=>{if(success){let status;try{status=JSON.parse(data);}catch(e){status={};}showToast('ESP32 connected. Sensor '+(status.connected?'ready':'not detected')+' · '+(status.stored||0)+'/'+(status.capacity||0)+' templates. '+(status.clock_message||''));syncAttendanceScanner(true);syncDeviceAttendance(true);}else{showToast('ESP32 connection failed: '+data);setScannerPanel('error','ESP32 connection failed: '+data);}};
 window.onCentralUpdate=(event,data)=>{
  if(event==='invite'){centralInvite=data.code;centralFeedback='Invitation generated; share it securely.';}
  else if(event==='deviceCreated'){newDeviceKey='Device '+data.device_id+' · Key '+data.device_key;centralFeedback='Device credential generated. Copy it now.';}
@@ -427,4 +453,6 @@ window.onBackupRestoreComplete=(message,success)=>{
 };
 window.back=()=>{if(page==='signup'){access('login');return true;}if(page==='login')return false;if(page==='dashboard')return false;dashboard();return true;};
 window.refreshRoster=()=>{if(page==='students')students();else if(page==='dashboard')dashboard();};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&auth&&auth.unlocked){syncAttendanceScanner(true);syncDeviceAttendance(true);}});
+window.addEventListener('pageshow',()=>{if(auth&&auth.unlocked){syncAttendanceScanner(true);syncDeviceAttendance(true);}});
 try{access();}catch(e){root.innerHTML=`<div class="card" style="margin:22px">Unable to load local app data: ${esc(e.message)}</div>`;}
