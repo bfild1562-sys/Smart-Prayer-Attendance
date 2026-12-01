@@ -263,6 +263,10 @@ public class MainActivity extends Activity {
                     return pack(new JSONObject(deviceRequest("GET","/status",null,false)),null);
                 case "deviceScanStart":
                     staff.requireAdminAccess();
+                    // Set the ESP32 RTC from the Android clock immediately before
+                    // every scheduled scanning session. Never record a scan with
+                    // timestamp_ms=0 because it cannot be assigned to a prayer/event.
+                    deviceRequest("POST","/time","unix="+(System.currentTimeMillis()/1000L),true);
                     return pack(deviceRequest("POST","/rapid/start","",true),null);
                 case "deviceScanStop":
                     staff.requireAdminAccess();
