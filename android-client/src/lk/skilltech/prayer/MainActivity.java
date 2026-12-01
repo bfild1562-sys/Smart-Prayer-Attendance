@@ -297,7 +297,10 @@ public class MainActivity extends Activity {
                     staff.requireAdminAccess();
                     return pack(deviceRequest("POST","/settings/secondary","enabled="+(d.optBoolean("enabled")?"1":"0"),true),null);
                 case "deviceImport":
-                    staff.requireAdminAccess();
+                    // Every authenticated staff member may receive live attendance
+                    // updates. Device administration (enrollment/deletion/settings)
+                    // remains admin-only; importing the read-only attendance journal
+                    // must not be blocked for ordinary staff dashboard sessions.
                     String journal=deviceRequest("GET","/api/attendance",null,true);
                     return pack(attendance.importDeviceJournal(journal),null);
                 case "fingerprintOpen":
