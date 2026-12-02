@@ -509,7 +509,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 </style>
 </head>
 <body><main>
-<header><h1>Fingerprint Attendance Console</h1><p>R503Pro · ESP32 · 750 Students · AutoEnroll 6+6 · AutoIdentify</p></header>
+<header><h1>Fingerprint Attendance Console</h1><p>R503Pro · ESP32 · 750 Students · Register fingerprint · AutoIdentify</p></header>
 <section class="card"><div class="stats">
 <div class="stat"><span>Sensor</span><strong id="connection">Checking</strong></div>
 <div class="stat"><span>Stored templates</span><strong id="stored">–</strong></div>
@@ -530,7 +530,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 </div>
 </section>
 <section class="card">
-<h2>Enrollment · 2 templates × 6 captures</h2>
+<h2>Fingerprint registration · 6 captures per finger</h2>
 <label for="student">Student number (1–750)</label><input id="student" type="number" min="1" max="750" value="1" inputmode="numeric">
 <label class="muted" style="display:flex;gap:8px;align-items:center;margin-top:10px"><input id="secondary" type="checkbox" style="width:auto"> Enable optional secondary fingerprint (different finger)</label>
 <p class="muted">Use one finger for the primary template (6 captures). Enable the optional secondary template to register a DIFFERENT finger with another 6 captures. A short chirp plays after each successful capture.</p>
@@ -548,7 +548,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 <div class="scroll"><table><thead><tr><th>Uptime</th><th>Result</th><th>Student ID</th><th>Slot</th><th>Score</th><th>Process (ms)</th></tr></thead><tbody id="logBody"><tr id="empty"><td colspan="6">No scans recorded yet.</td></tr></tbody></table></div>
 </section>
 <section class="card"><h2>Test buzzer sounds</h2><div class="buttons"><button class="gray" onclick="testSound('capture')">Scan chirp</button><button class="gray" onclick="testSound('success')">Success</button><button class="gray" onclick="testSound('fail')">Failure</button><button class="gray" onclick="testSound('register')">Registration melody</button></div></section>
-<footer>Offline Wi-Fi: SmartPrayer-Setup · http://192.168.4.1 · Student logs are temporary test data</footer>
+<footer>Local Wi-Fi: SmartPrayer-Device · http://192.168.4.1 · Student logs are temporary test data</footer>
 <script>
 let busy=false,lastSeq=0,fetchingLog=false;
 let adminKey='';
