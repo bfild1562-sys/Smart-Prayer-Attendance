@@ -12,6 +12,10 @@ A real Android app + Python central service + ESP32/R503Pro firmware codebase. T
 
 **ESP32 source:** R503Pro native AutoEnroll 6+6 and AutoIdentify (adapted from the NodeMCU prototype), local device setup page, RGB LED, passive buzzer, ILI9341 TFT, DS3231 UTC clock, 8GB SD journal, cached configuration and Wi-Fi/TLS background upload. Sensor model protocol and electrical pinout must still be checked on physical hardware. The ESP32 programming libraries and firmware have **not been hardware-compiled** in this environment.
 
+## Firmware build credentials
+
+The ESP32 access-point name defaults to `SmartPrayer-Device`. To publish a flash-ready firmware artifact from GitHub Actions, add two repository Actions secrets: `SPA_AP_PASSWORD` (at least 12 characters) and `SPA_ADMIN_KEY` (at least 16 characters). The workflow injects them into `config.h` only on the build runner; the credentials are never committed. Without these secrets, CI still compiles the source for validation but deliberately does not publish a firmware binary.
+
 ## Important limitations (not a UI demo, but not a finished deployment)
 
 - A centralized system requires a deployed HTTPS server and Google Cloud **Web OAuth** client. The previously created Android OAuth client is not sufficient for server-side backup authorization.
