@@ -248,7 +248,9 @@ WebServer server(80);
 
 const char *AP_SSID = SPA_AP_SSID;
 const char *AP_PASS = SPA_AP_PASSWORD;
-const uint16_t MAX_STUDENTS = 300;
+const uint16_t MAX_STUDENTS = 750;
+const uint16_t SECONDARY_SLOT_BASE = 750;
+bool enrollSecondary = true;
 const uint8_t SCANS_PER_TEMPLATE = 6;
 // R503Pro manual lists GREEN as Aura LED color index 0x04.
 const uint8_t R503PRO_LED_GREEN = 0x04;
@@ -656,18 +658,19 @@ void sendFP(uint8_t command, const uint8_t *params, uint8_t n) {
   fpSerial.write((uint8_t)sum);
 }
 
-uint16_t firstSlot(uint16_t student) { return (student - 1) * 2 + 1; }
-uint16_t studentFromSlot(uint16_t slot) { return (slot + 1) / 2; }
+uint16_t firstSlot(uint16_t student) { return student - 1; }
+uint16_t secondSlot(uint16_t student) { return SECONDARY_SLOT_BASE + student - 1; }
+uint16_t studentFromSlot(uint16_t slot) { return slot < SECONDARY_SLOT_BASE ? slot + 1 : slot - SECONDARY_SLOT_BASE + 1; }
 
 bool validStudent(uint16_t &out) {
   if (!server.hasArg("student")) { server.send(400,"text/plain","Missing student ID."); return false; }
   String x = server.arg("student");
-  if (x.length() < 1 || x.length() > 3) { server.send(400,"text/plain","Student must be 1..300."); return false; }
+  if (x.length() < 1 || x.length() > 3) { server.send(400,"text/plain","Student must be 1..750."); return false; }
   for (size_t i = 0; i < x.length(); i++) {
     if (x[i] < '0' || x[i] > '9') { server.send(400,"text/plain","Invalid student ID."); return false; }
   }
   long n = x.toInt();
-  if (n < 1 || n > MAX_STUDENTS) { server.send(400,"text/plain","Student must be 1..300."); return false; }
+  if (n < 1 || n > MAX_STUDENTS) { server.send(400,"text/plain","Student must be 1..750."); return false; }
   out = (uint16_t)n;
   return true;
 }
@@ -707,13 +710,13 @@ void sendStatus() {
 void startNativeEnroll(uint8_t templateNumber) {
   activeTemplate = templateNumber;
   completedInTemplate = 0;
-  const uint16_t slot = firstSlot(activeStudent) + templateNumber - 1;
+  const uint16_t slot = templateNumber == 1 ? firstSlot(activeStudent) : secondSlot(activeStudent);
   // Cover existing ID: NO. Duplicate finger: NO for template 1,
   // YES for template 2 (must be same student/finger).
   // Return each step: YES. Require lifting between images: YES.
   const uint8_t params[] = {
     (uint8_t)(slot >> 8), (uint8_t)slot,
-    0, (uint8_t)(templateNumber == 2 ? 1 : 0), 1, 1
+    0, 0, 1, 1
   };
   discardOldPackets();
   state = ST_ENROLL_ACTIVE;
@@ -727,19 +730,30 @@ void doEnroll() {
   if (!ready()) return;
   uint16_t student;
   if (!validStudent(student)) return;
-  uint16_t slot = firstSlot(student);
-  if (sensorCapacity == 0 || slot + 1 >= sensorCapacity) {
+  const uint16_t primary = firstSlot(student);
+  const uint16_t secondary = secondSlot(student);
+  if (sensorCapacity == 0 || primary >= sensorCapacity || (enrollSecondary && secondary >= sensorCapacity)) {
     server.send(400,"text/plain","Sensor capacity unavailable or student slots out of range."); return;
   }
-  // No automatic overwriting. Protect previously enrolled students.
-  uint8_t first = finger.loadModel(slot);
-  uint8_t second = finger.loadModel(slot + 1);
-  if (first == FINGERPRINT_OK || second == FINGERPRINT_OK) {
-    server.send(409,"text/plain","At least one slot is occupied. Use Delete for this student before enrolling again."); return;
+  // R503Pro confirmation 0x22 means EMPTY. 0x0C means a template read/validity
+  // error; treating 0x0C as empty caused false slot-clear checks and HTTP 503.
+  uint8_t first = finger.loadModel(primary);
+  if (first == FINGERPRINT_OK) {
+    server.send(409,"text/plain","Primary fingerprint slot is occupied. Delete it before enrolling again."); return;
   }
-  if (first != 0x0C || second != 0x0C) {
-    server.send(503,"text/plain","Cannot verify both empty slots (communication or sensor error). Check sensor before enrolling."); return;
+  if (first != 0x22) {
+    server.send(503,"text/plain","Cannot verify primary slot is empty (sensor code 0x" + String(first,HEX) + "). R503Pro empty-slot response must be 0x22."); return;
   }
+  if (enrollSecondary) {
+    uint8_t second = finger.loadModel(secondary);
+    if (second == FINGERPRINT_OK) {
+      server.send(409,"text/plain","Secondary fingerprint slot is occupied. Delete it before enrolling again."); return;
+    }
+    if (second != 0x22) {
+      server.send(503,"text/plain","Cannot verify secondary slot is empty (sensor code 0x" + String(second,HEX) + "). R503Pro empty-slot response must be 0x22."); return;
+    }
+  }
+  enrollSecondary = !server.hasArg("secondary") || server.arg("secondary") != "0";
   activeStudent = student;
   templatesSaved = 0;
   lastResultKind = 0;
@@ -753,8 +767,7 @@ void doEnroll() {
 
 void startIdentifyCommand() {
   setRing(FINGERPRINT_LED_BLUE);
-  uint16_t slotsToSearch = 600;
-  if (sensorCapacity != 0 && sensorCapacity <= 601) slotsToSearch = sensorCapacity - 1;
+  uint16_t slotsToSearch = sensorCapacity ? sensorCapacity : 1500;
   const uint8_t params[] = {
     MATCH_SECURITY_LEVEL,
     0, 1, (uint8_t)(slotsToSearch >> 8), (uint8_t)slotsToSearch,
@@ -831,16 +844,22 @@ void doDelete() {
   if (!ready()) return;
   uint16_t student;
   if (!validStudent(student)) return;
-  uint16_t slot = firstSlot(student);
-  // Manufacturer's delete command supports deleting a block of two slots.
-  uint8_t firstDelete = finger.deleteModel(slot);
-  uint8_t secondDelete = finger.deleteModel(slot + 1);
+  uint16_t slots[2] = { firstSlot(student), secondSlot(student) };
+  uint8_t result[2] = { 0x22, 0x22 };
+  for (uint8_t i=0;i<2;i++) {
+    uint8_t probe = finger.loadModel(slots[i]);
+    if (probe == FINGERPRINT_OK) result[i] = finger.deleteModel(slots[i]);
+    else if (probe == 0x22) result[i] = 0x22;
+    else result[i] = probe;
+  }
   recount();
-  if (firstDelete == FINGERPRINT_OK && secondDelete == FINGERPRINT_OK) {
-    finish("Student " + String(student) + ": both templates deleted.", "ok");
-    server.send(200,"text/plain","Both templates deleted.");
+  bool ok = (result[0] == FINGERPRINT_OK || result[0] == 0x22) &&
+            (result[1] == FINGERPRINT_OK || result[1] == 0x22);
+  if (ok) {
+    finish("Student " + String(student) + ": primary and secondary slots are empty.", "ok");
+    server.send(200,"text/plain","Fingerprint slots cleared.");
   } else {
-    finish("Delete incomplete: slot1 code " + String(firstDelete) + ", slot2 code " + String(secondDelete) + ".", "error");
+    finish("Delete incomplete: primary code 0x" + String(result[0],HEX) + ", secondary code 0x" + String(result[1],HEX) + ".", "error");
     server.send(500,"text/plain",statusText);
   }
 }
@@ -914,11 +933,12 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
       state = ST_WAIT_LIFT;
       stateStart = millis();
       recount();
-      if (activeTemplate == 1) {
-        say("Template 1 SAVED in slot " + String(id) + ". REMOVE finger to begin template 2.");
+      if (activeTemplate == 1 && enrollSecondary) {
+        say("Primary fingerprint SAVED in slot " + String(id) + ". REMOVE finger; use a DIFFERENT finger for secondary registration.");
       } else {
         appendLog(3, activeStudent, id, 0, 0);
-        finish("SUCCESS: Student " + String(activeStudent) + " registered in slots " + String(firstSlot(activeStudent)) + " and " + String(id) + ".", "ok");
+        String done = enrollSecondary ? "primary and secondary fingerprints" : "primary fingerprint";
+        finish("SUCCESS: Student " + String(activeStudent) + " registered " + done + ".", "ok");
         playSound(3);
       }
     }
@@ -955,7 +975,7 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
     searchMs = millis() - (firstCaptureAt ? firstCaptureAt : stateStart);
     matchedSlot = id;
     matchConfidence = score;
-    if (id >= 1 && id <= 600) {
+    if (id < sensorCapacity) {
       matchedStudent = studentFromSlot(id);
       lastResultKind = 1;
       if (rapidMode) rapidMatches++;
@@ -1074,7 +1094,7 @@ void processState() {
       if (millis() - stateStart > 6500UL && (millis() - stateStart < 6700UL))
         say("Please lift your finger before the next student scans.");
     }
-  } else if (state == ST_WAIT_LIFT && activeTemplate == 1) {
+  } else if (state == ST_WAIT_LIFT && activeTemplate == 1 && enrollSecondary) {
     if (millis() - lastPoll < 160) return;
     lastPoll = millis();
     uint8_t p = finger.getImage();
