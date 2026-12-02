@@ -157,6 +157,22 @@ void updateDeviceUI(){
  tft.setCursor(92,108);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
  unlockSD();
 }
+static void restoreLogSequence() {
+  if (!sdOK || !lockSD()) return;
+  File f = SD.open("/fingerprint.csv", FILE_READ);
+  if (f) {
+    size_t size = f.size();
+    if (size > 128) { f.seek(size - 128); f.readStringUntil(10); }
+    while (f.available()) {
+      String row = f.readStringUntil(10); row.trim();
+      int comma = row.indexOf(',');
+      if (comma > 0 && !row.startsWith("sequence,")) nextLogSequence = (uint32_t)row.substring(0, comma).toInt();
+    }
+    f.close();
+  }
+  unlockSD();
+}
+
 void initHardware(){
   sdMutex=xSemaphoreCreateMutex();
   SPI.begin(18,19,23);
@@ -167,7 +183,7 @@ void initHardware(){
   tft.initR(INITR_BLACKTAB);tft.setRotation(1);digitalWrite(PIN_TFT_CS,HIGH);drawHeader();
   sdOK=SD.begin(PIN_SD_CS,SPI,4000000);
   Wire.begin(21,22);rtcOK=rtc.begin();
-  if(sdOK)loadConfig();
+  if(sdOK){loadConfig();restoreLogSequence();}
   if(rtcOK && rtc.lostPower())Serial.println("RTC battery/time lost. Connect Wi-Fi to sync NTP.");
 }
 static void syncRtcNTP(){
@@ -438,6 +454,9 @@ void handleLogs() {
   if (sdOK && lockSD()) {
     File f = SD.open("/fingerprint.csv", FILE_READ);
     if (f) {
+      // Bound each dashboard poll to the recent log tail instead of rescanning the entire archive.
+      size_t logSize = f.size();
+      if (logSize > 50000) { f.seek(logSize - 50000); f.readStringUntil(10); }
       while (f.available()) {
         String row = f.readStringUntil('\\n');
         row.trim();
