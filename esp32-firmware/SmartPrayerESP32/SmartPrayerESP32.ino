@@ -183,9 +183,10 @@ static void clearLegacyFingerprintDatabase() {
   recount();
   if (!lockSD()) { server.send(503,"text/plain","SD card busy after database clear."); return; }
   File marker = SD.open("/slot-layout-v2", FILE_WRITE);
-  if (marker) { marker.print("2"); marker.flush(); marker.close(); }
+  bool markerWritten = false;
+  if (marker) { marker.print("2"); marker.flush(); markerWritten = true; marker.close(); }
   unlockSD();
-  if (!marker) { server.send(500,"text/plain","Fingerprints were cleared but slot-layout marker could not be saved."); return; }
+  if (!markerWritten) { server.send(500,"text/plain","Fingerprints were cleared but slot-layout marker could not be saved."); return; }
   legacyTemplatesDetected = false;
   server.send(200,"text/plain","Old fingerprint database cleared. New 750-student layout is ready; re-enroll students.");
 }
