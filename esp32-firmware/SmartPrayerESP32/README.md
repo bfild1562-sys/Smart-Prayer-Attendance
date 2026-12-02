@@ -8,7 +8,7 @@ Pins: R503 TX→GPIO16, RX→GPIO17, VCC→3.3V, GND→GND; 1.8-inch ST7735 TFT 
 
 `config.h` is a non-secret template. Set `SPA_AP_PASSWORD` (at least 12 characters) as a private GitHub Actions secret named `SPA_AP_PASSWORD`; optionally set `SPA_ADMIN_KEY` as another secret. The build workflow injects these only during compilation and never commits them. The device AP SSID is `SmartPrayer-Device`. Cloud settings are optional and should remain blank for local-only operation. Compile for classic ESP32-WROOM-32.
 
-The local SD attendance journal is `/queue.jsonl`; acknowledged byte offset `/sync.pos`; cached configuration `/config.json`; persistent fingerprint diagnostic export is `/fingerprint.csv`. The sensor firmware may have different AutoEnroll progress steps. Enroll in a supervised setting only.
+The local SD attendance journal is `/queue.jsonl`; acknowledged byte offset `/sync.pos`; cached configuration `/config.json`; persistent fingerprint diagnostic export is `/fingerprint.csv`. Primary sensor IDs 0–749 represent displayed slots 1–750; optional secondary sensor IDs 750–1499 represent displayed slots 751–1500. The sensor firmware may have different AutoEnroll progress steps. Enroll in a supervised setting only.
 
 **Clock:** RTC stores UTC; NTP sync updates RTC when Wi-Fi is available. Display and attendance scheduling use Asia/Colombo (+05:30). If RTC is unset, attendance is not accepted.
 
