@@ -748,11 +748,11 @@ void doEnroll() {
   if (first == FINGERPRINT_OK || second == FINGERPRINT_OK) {
     server.send(409,"text/plain","At least one slot is occupied. Use Delete for this student before enrolling again."); return;
   }
-  if (first != FINGERPRINT_NOTFOUND || second != FINGERPRINT_NOTFOUND) {
+  if (first != 0x22 || second != 0x22) {
     server.send(503,"text/plain",
       "Cannot confirm both slots are empty. Slot 1 sensor code 0x" + String(first, HEX) +
       ", slot 2 sensor code 0x" + String(second, HEX) +
-      ". Empty slots must return FINGERPRINT_NOTFOUND (0x09)."); return;
+      ". Empty R503Pro slots must return template-empty code 0x22."); return;
   }
   activeStudent = student;
   templatesSaved = 0;
@@ -850,8 +850,8 @@ void doDelete() {
   uint8_t firstDelete = finger.deleteModel(slot);
   uint8_t secondDelete = finger.deleteModel(slot + 1);
   recount();
-  const bool firstGone = firstDelete == FINGERPRINT_OK || firstDelete == FINGERPRINT_NOTFOUND;
-  const bool secondGone = secondDelete == FINGERPRINT_OK || secondDelete == FINGERPRINT_NOTFOUND;
+  const bool firstGone = firstDelete == FINGERPRINT_OK || firstDelete == 0x22;
+  const bool secondGone = secondDelete == FINGERPRINT_OK || secondDelete == 0x22;
   if (firstGone && secondGone) {
     finish("Student " + String(student) + ": both templates deleted.", "ok");
     server.send(200,"text/plain","Both templates deleted.");
