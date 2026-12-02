@@ -75,7 +75,7 @@ jobs:
               replace("SPA_ADMIN_KEY", admin)
           path.write_text(source)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write("has_secret=" + ("true" if has_secret else "false") + "\\n")
+              output.write("has_secret=" + ("true" if has_secret else "false") + "\n")
           PY
 
       - name: Compile for ESP32 Dev Module
