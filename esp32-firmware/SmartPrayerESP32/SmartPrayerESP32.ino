@@ -1,35 +1,9 @@
-/*
- R503Pro / ESP32 WROOM32 — 300 students, 2 templates/student,
- 6 native AutoEnroll captures/template (12 captures/student).
-
- Uses manufacturer's native AutoEnroll 0x31 and AutoIdentify 0x32.
- 6 scan events really contribute to each stored template; two templates
- per student. Does not use the previous unverified 4-buffer RegModel path.
- Firmware support must be checked on the actual module before deployment.
- To avoid mistakes, auto-enrollment will not overwrite occupied slots.
- Delete the student's two templates manually before re-registering.
-
- Wiring (ONLY for previously verified 6-wire harness):
- Sensor Red  -> ESP32 3V3
- Sensor Black-> ESP32 GND
- Sensor Yellow (TX) -> ESP32 GPIO16 (UART2 RX)
- Sensor Brown (RX)  -> ESP32 GPIO17 (UART2 TX)
- Sensor White -> 3V3 (touch power)
- Sensor Green -> not connected
-
- Requires ESP32 board package + Adafruit Fingerprint Sensor Library.
- Aura ring: blue=ready, purple=enrolling, green=success, red=error.
- Added: three different buzzer sounds:
-   - matching success: two ascending notes
-   - recognition failure/error: two descending notes
-   - completed enrollment: four-note celebratory tune
-   - each of the 12 enrollment captures: a short confirmation chirp
- Buzzer wiring: ESP32 GPIO14 -> small 3.3V piezo positive,
-                piezo negative -> ESP32 GND.
- Use a transistor driver if your buzzer exceeds safe GPIO drive current.
- For active buzzer, set PASSIVE_BUZZER=false below to use distinct beep patterns.
- Connect to SSID R503-Fingerprint and open http://192.168.4.1
- Default password ChangeMe123 — CHANGE BEFORE USING WITH STUDENTS.
+/* Smart Prayer Attendance v5.0.0.
+ ESP32-WROOM-32 / R503Pro UART2 16/17, ST7735 CS27 DC26 RST33,
+ shared SPI SCK18 MISO19 MOSI23, SD CS5, DS3231 SDA21 SCL22,
+ passive buzzer GPIO25, R503Pro wake output GPIO32 (input only).
+ Preserves main mapping 1..300, paired native IDs 2N-1 and 2N.
+ No template erase on boot. Credentials generated per device and printed on USB.
 */
 
 #include <WiFi.h>
@@ -40,29 +14,124 @@
 #include <RTClib.h>
 #include <ArduinoJson.h>
 #include <Adafruit_GFX.h>
-#include <Adafruit_ILI9341.h>
+#include <Adafruit_ST7735.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <time.h>
 #include "config.h"
+#include <Preferences.h>
+#include <esp_system.h>
 #include <Adafruit_Fingerprint.h>
 
+
+static String cfg_ap_ssid = SPA_AP_SSID;
+static String cfg_ap_password = SPA_AP_PASSWORD;
+static String cfg_admin_key = SPA_ADMIN_KEY;
+static String cfg_wifi_ssid = SPA_WIFI_SSID;
+static String cfg_wifi_password = SPA_WIFI_PASSWORD;
+static String cfg_api_url = SPA_API_URL;
+static String cfg_device_id = SPA_DEVICE_ID;
+static String cfg_device_key = SPA_DEVICE_KEY;
+static String cfg_root_ca = SPA_ROOT_CA;
+static String provisioningLine;
+static String randomKey(unsigned n){
+  String out;out.reserve(n*2);const char hex[]="0123456789abcdef";
+  for(unsigned i=0;i<n;i++){uint8_t b=(uint8_t)esp_random();out+=hex[b>>4];out+=hex[b&15];}
+  return out;
+}
+static void showSetup(){
+  Serial.println("SMART PRAYER v5.0.0 - USB setup (keep private)");
+  Serial.println("Wi-Fi SSID: "+cfg_ap_ssid);
+  Serial.println("Wi-Fi password: "+cfg_ap_password);
+  Serial.println("Device admin key: "+cfg_admin_key);
+  Serial.println("Dashboard: http://192.168.4.1");
+}
+static void ensureSetupCredentials(){
+  if(cfg_ap_ssid.length()&&cfg_ap_password.length()>=12&&cfg_admin_key.length()>=16)return;
+  cfg_ap_ssid="SmartPrayer-Device";cfg_ap_password=randomKey(8);cfg_admin_key=randomKey(16);
+  DynamicJsonDocument d(1024);
+  d["ap_ssid"]=cfg_ap_ssid;d["ap_password"]=cfg_ap_password;d["admin_key"]=cfg_admin_key;
+  d["wifi_ssid"]="";d["wifi_password"]="";d["api_url"]="";d["device_id"]="";d["device_key"]="";d["root_ca"]="";
+  String raw;serializeJson(d,raw);
+  Preferences p;
+  if(p.begin("spa-private",false)){size_t n=p.putString("config",raw);p.end();if(n!=raw.length())Serial.println("WARNING: setup credential persistence failed");}
+  else Serial.println("WARNING: setup credential persistence failed");
+}
+static bool provisioningOverflow=false;
+static bool provisionValid(JsonObjectConst d){
+  const char* keys[]={"ap_ssid","ap_password","admin_key","wifi_ssid","wifi_password","api_url","device_id","device_key","root_ca"};
+  for(auto k:keys)if(!d[k].is<const char*>())return false;
+  String ssid=d["ap_ssid"].as<String>(),pw=d["ap_password"].as<String>(),admin=d["admin_key"].as<String>();
+  String wifi=d["wifi_ssid"].as<String>(),wp=d["wifi_password"].as<String>(),url=d["api_url"].as<String>(),id=d["device_id"].as<String>(),key=d["device_key"].as<String>(),ca=d["root_ca"].as<String>();
+  if(!ssid.length()||ssid.length()>32||pw.length()<12||pw.length()>63||admin.length()<16||admin.length()>128||wifi.length()>32||wp.length()>63)return false;
+  bool cloud=url.length()||id.length()||key.length()||ca.length();
+  if(cloud&&(!wifi.length()||!url.startsWith("https://")||url.endsWith("/")||id.length()<8||id.length()>48||key.length()<16||!ca.startsWith("-----BEGIN CERTIFICATE-----")))return false;
+  return url.length()<=256&&key.length()<=256&&ca.length()<=6000;
+}
+static void loadPrivateConfig(){
+  Preferences p;
+  if(!p.begin("spa-private",true))return;
+  String raw=p.getString("config","");
+  p.end();
+  DynamicJsonDocument d(10000);
+  if(!raw.length()||deserializeJson(d,raw)||!provisionValid(d.as<JsonObjectConst>()))return;
+  cfg_ap_ssid=d["ap_ssid"].as<String>();
+  cfg_ap_password=d["ap_password"].as<String>();
+  cfg_admin_key=d["admin_key"].as<String>();
+  cfg_wifi_ssid=d["wifi_ssid"].as<String>();
+  cfg_wifi_password=d["wifi_password"].as<String>();
+  cfg_api_url=d["api_url"].as<String>();
+  cfg_device_id=d["device_id"].as<String>();
+  cfg_device_key=d["device_key"].as<String>();
+  cfg_root_ca=d["root_ca"].as<String>();
+}
+static void checkProvisioning(){
+  // Only physical USB/UART access; no HTTP endpoint and never echo credentials.
+  while(Serial.available()){
+    char c=(char)Serial.read();
+    if(c=='\r')continue;
+    if(c=='\n'){
+      if(!provisioningOverflow&&provisioningLine=="SHOW_SETUP"){showSetup();}
+      else if(!provisioningOverflow&&provisioningLine.startsWith("PROVISION ")){
+        DynamicJsonDocument d(10000);
+        String raw=provisioningLine.substring(10);
+        if(!deserializeJson(d,raw)&&provisionValid(d.as<JsonObjectConst>())){
+          Preferences p;
+          if(p.begin("spa-private",false)){
+            size_t n=p.putString("config",raw);
+            p.end();
+            if(n==raw.length()){Serial.println("Configuration saved; restarting.");delay(200);ESP.restart();}
+          }
+          Serial.println("Configuration write failed.");
+        }else Serial.println("Invalid configuration. Supply all required fields.");
+      }else if(provisioningOverflow)Serial.println("Configuration line too long.");
+      provisioningLine="";
+      provisioningOverflow=false;
+    }else if(!provisioningOverflow){
+      if(provisioningLine.length()<10000)provisioningLine+=c;else{provisioningLine="";provisioningOverflow=true;}
+    }
+  }
+}
 
 // === ESP32 production hardware: UART2, shared SPI TFT+SD, UTC RTC ===
 #define PIN_TFT_CS 27
 #define PIN_TFT_DC 26
-#define PIN_TFT_RST 25
-#define PIN_SD_CS 13
-#define PIN_TFT_BL 32
+#define PIN_TFT_RST 33
+#define PIN_SD_CS 5
+#define PIN_FP_WAKEUP 32
 RTC_DS3231 rtc;
-Adafruit_ILI9341 tft(PIN_TFT_CS,PIN_TFT_DC,PIN_TFT_RST);
+Adafruit_ST7735 tft(PIN_TFT_CS,PIN_TFT_DC,PIN_TFT_RST);
 SemaphoreHandle_t sdMutex;
 bool sdOK=false,rtcOK=false;
+bool hardwareReady=false;
+uint32_t lastSdRetry=0;
+String sdError="Not initialized";
+String scanFile="/scans-v5.jsonl";
 String lastMark="READY";
 uint32_t lastDisplay=0;
 unsigned long lastCloudSync=0;
 DynamicJsonDocument configDoc(65536);
-int nextSeq=0;
+uint32_t nextSeq=0;
 String recordAttendance(uint16_t slot,uint16_t confidence);
 void initHardware();
 void updateDeviceUI();
@@ -82,13 +151,13 @@ static String findStudentGroup(int number){
 }
 static String findWindow(uint32_t utc,int number=0){
   if(configDoc.size()==0)return "NO_CONFIG";
-  int nowm=localMinute(utc);String day=localDay(utc);String result="CLOSED";int active=0;
+  int nowm=localMinute(utc)*60+(utc%60);String day=localDay(utc);String result="CLOSED";int active=0;
   JsonArray schedules=configDoc["schedules"].as<JsonArray>();
   for(JsonObject p:schedules){
     String from=p["opens"].as<String>(),until=p["deadline"].as<String>();
     if(from.isEmpty()||until.isEmpty())continue;
     int st=timeMinute(from),normal=timeMinute(until),closing=normal+p["late_minutes"].as<int>();
-    if(st<=nowm&&nowm<=closing){active++;result=nowm<=normal?"PRESENT":"RED_MARK";}
+    if(st>=0&&normal>=st&&st*60<=nowm&&nowm<=closing*60){active++;result=nowm<=normal*60?"PRESENT":"RED_MARK";}
   }
   JsonArray evs=configDoc["events"].as<JsonArray>();
   for(JsonObject e:evs){
@@ -96,7 +165,7 @@ static String findWindow(uint32_t utc,int number=0){
     String group=e["group_name"].as<String>();
     if(group.length() && (number==0 || group!=findStudentGroup(number)))continue;
     int st=timeMinute(e["opens"].as<String>()),normal=timeMinute(e["deadline"].as<String>()),closing=normal+e["late_minutes"].as<int>();
-    if(st<=nowm&&nowm<=closing){active++;result=nowm<=normal?"PRESENT":"RED_MARK";}
+    if(st>=0&&normal>=st&&st*60<=nowm&&nowm<=closing*60){active++;result=nowm<=normal*60?"PRESENT":"RED_MARK";}
   }
   return active>1?"MULTIPLE_OPEN_SESSIONS":active==0?"CLOSED":result;
 }
@@ -111,70 +180,97 @@ static bool loadConfig(){
  DeserializationError err=deserializeJson(configDoc,f);f.close();unlockSD();return !err;
 }
 static String queueFile="/queue.jsonl";
+// Keep raw recognized scans independently of validated attendance marks.
+static bool appendVerified(const String &path,const String &line){
+  File f=SD.open(path,FILE_APPEND);if(!f)return false;
+  size_t before=f.size();size_t n=f.write((const uint8_t*)line.c_str(),line.length());
+  f.flush();size_t after=f.size();f.close();
+  return n==line.length()&&after==before+line.length();
+}
 String recordAttendance(uint16_t slot,uint16_t confidence){
-  if(!rtcOK||rtc.lostPower())return "RTC NOT SET";
-  uint32_t utc=rtc.now().unixtime();if(utc<1760000000UL)return "INVALID RTC";
-  String phase=findWindow(utc,(slot+1)/2);if(phase!="PRESENT"&&phase!="RED_MARK")return phase;
   if(!sdOK)return "SD ERROR";
-  StaticJsonDocument<300> doc;
-  doc["event_id"]=String(SPA_DEVICE_ID)+"-"+String(utc)+"-"+String(slot)+"-"+String(++nextSeq);
-  doc["slot"]=slot;doc["confidence"]=confidence;
-  doc["at_ms"]=(uint64_t)utc*1000ULL;
-  String line;serializeJson(doc,line);
   if(!lockSD())return "SD BUSY";
-  File file=SD.open(queueFile,FILE_APPEND);
-  if(!file){unlockSD();return "SD WRITE ERROR";}
-  line += '\n';
-  size_t n=file.print(line);file.flush();file.close();unlockSD();
-  if(n!=line.length())return "SD WRITE INCOMPLETE";
-  lastMark=matchStudentName((slot+1)/2)+" "+phase;
-  return phase;
+  uint32_t utc=(rtcOK&&!rtc.lostPower())?rtc.now().unixtime():0;
+  if(utc<1760000000UL)utc=0;
+  bool mapped=false;
+  for(JsonObject student:configDoc["students"].as<JsonArray>())if(student["fingerprint_number"].as<int>()==(slot+1)/2){mapped=true;break;}
+  String phase=!utc?"RTC NOT SET":!mapped?"NO ROSTER MAPPING":findWindow(utc,(slot+1)/2);
+  String identity=cfg_device_id.length()?cfg_device_id:String((uint32_t)ESP.getEfuseMac(),HEX);
+  String eventId=identity+"-"+String(utc)+"-"+String(slot)+"-"+String(++nextSeq)+"-"+String(esp_random(),HEX);
+  StaticJsonDocument<512> audit;
+  audit["event_id"]=eventId;audit["slot"]=slot;audit["student_number"]=(slot+1)/2;
+  audit["confidence"]=confidence;audit["at_ms"]=(uint64_t)utc*1000ULL;
+  audit["uptime_ms"]=millis();audit["phase"]=phase;
+  String line;serializeJson(audit,line);line+='\n';
+  if(!appendVerified(scanFile,line)){sdError="Scan journal write failed";sdOK=false;unlockSD();return "SD WRITE ERROR";}
+  bool valid=phase=="PRESENT"||phase=="RED_MARK";
+  if(valid&&cfg_device_id.length()){
+    StaticJsonDocument<384> doc;
+    doc["event_id"]=eventId;doc["slot"]=slot;doc["confidence"]=confidence;doc["at_ms"]=(uint64_t)utc*1000ULL;
+    line="";serializeJson(doc,line);line+='\n';
+    if(!appendVerified(queueFile,line)){sdError="Attendance queue write failed";sdOK=false;unlockSD();return "SD QUEUE ERROR";}
+  }
+  String name=matchStudentName((slot+1)/2);
+  sdError="";lastMark=name+" "+(valid&&cfg_device_id.length()?phase:"SCAN SAVED");
+  unlockSD();
+  return valid&&cfg_device_id.length()?phase:"SCAN SAVED: "+phase;
 }
 static void drawHeader(){
- tft.fillScreen(ILI9341_NAVY);tft.setTextColor(ILI9341_WHITE,ILI9341_NAVY);
- tft.setTextSize(2);tft.setCursor(14,14);tft.print("SMART PRAYER");
- tft.drawFastHLine(14,40,290,ILI9341_CYAN);
+  tft.fillScreen(ST77XX_BLACK);tft.setTextWrap(false);
+  tft.setTextColor(ST77XX_CYAN,ST77XX_BLACK);
+  tft.setTextSize(1);tft.setCursor(4,4);tft.print("SMART PRAYER v5");
+  tft.drawFastHLine(4,15,tft.width()-8,ST77XX_CYAN);
 }
 void updateDeviceUI(){
- if(millis()-lastDisplay<1000)return;lastDisplay=millis();
- if(!lockSD())return;
- drawHeader();tft.setTextSize(2);
- if(!rtcOK){tft.setTextColor(ILI9341_RED);tft.setCursor(12,65);tft.print("RTC unavailable");unlockSD();return;}
- uint32_t unixTime=rtc.now().unixtime();DateTime local(unixTime+19800);
- char str[24];snprintf(str,sizeof(str),"%02d:%02d:%02d",local.hour(),local.minute(),local.second());
- tft.setCursor(70,52);tft.setTextSize(3);tft.print(str);
- String phase=findWindow(unixTime);
- tft.setTextSize(2);tft.setCursor(14,110);
- tft.setTextColor(phase=="PRESENT"?ILI9341_GREEN:phase=="RED_MARK"?ILI9341_RED:ILI9341_YELLOW,ILI9341_NAVY);
- tft.print(phase.substring(0,24));
- tft.setTextColor(ILI9341_WHITE,ILI9341_NAVY);tft.setTextSize(1);
- tft.setCursor(12,152);tft.print(lastMark.substring(0,45));
- tft.setCursor(12,191);tft.print(sdOK?"SD READY":"SD ERROR");
- tft.setCursor(160,191);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
- unlockSD();
+  if(!hardwareReady||millis()-lastDisplay<1000)return;lastDisplay=millis();
+  if(!lockSD())return;
+  drawHeader();
+  uint32_t utc=(rtcOK&&!rtc.lostPower())?rtc.now().unixtime():0;
+  tft.setCursor(4,24);tft.setTextSize(2);tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);
+  if(utc>=1760000000UL){DateTime local(utc+19800);char str[16];snprintf(str,sizeof(str),"%02d:%02d:%02d",local.hour(),local.minute(),local.second());tft.print(str);}
+  else tft.print("SET RTC");
+  tft.setTextSize(1);tft.setCursor(4,52);tft.setTextColor(ST77XX_YELLOW,ST77XX_BLACK);
+  tft.print(utc?findWindow(utc).substring(0,24):"Clock not set");
+  tft.setCursor(4,70);tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);tft.print(lastMark.substring(0,25));
+  tft.setCursor(4,91);tft.setTextColor(sdOK?ST77XX_GREEN:ST77XX_RED,ST77XX_BLACK);tft.print(sdOK?"SD READY":"SD ERROR");
+  tft.setCursor(4,108);tft.setTextColor(ST77XX_WHITE,ST77XX_BLACK);tft.print(WiFi.status()==WL_CONNECTED?"Wi-Fi + AP":"Local AP ready");
+  unlockSD();
+}
+static void mountSD(){
+  lastSdRetry=millis();
+  if(!lockSD())return;
+  digitalWrite(PIN_TFT_CS,HIGH);digitalWrite(PIN_SD_CS,HIGH);
+  SD.end();
+  sdOK=SD.begin(PIN_SD_CS,SPI,1000000)&&SD.cardType()!=CARD_NONE;
+  sdError=sdOK?"":"SD mount failed (FAT32 / CS5 / SPI wiring)";
+  if(sdOK){File probe=SD.open(scanFile,FILE_APPEND);if(!probe){sdOK=false;sdError="Scan journal cannot be opened";}else probe.close();}
+  Serial.println(sdOK?"SD ready":sdError);
+  unlockSD();
+  if(sdOK)loadConfig();
 }
 void initHardware(){
   sdMutex=xSemaphoreCreateMutex();
-  SPI.begin(18,19,23);
+  pinMode(PIN_TFT_CS,OUTPUT);digitalWrite(PIN_TFT_CS,HIGH);
   pinMode(PIN_SD_CS,OUTPUT);digitalWrite(PIN_SD_CS,HIGH);
-  pinMode(PIN_TFT_BL,OUTPUT);digitalWrite(PIN_TFT_BL,HIGH);
-  tft.begin();tft.setRotation(1);drawHeader();
-  sdOK=SD.begin(PIN_SD_CS,SPI,4000000);
-  Wire.begin(21,22);rtcOK=rtc.begin();
-  if(sdOK)loadConfig();
-  if(rtcOK && rtc.lostPower())Serial.println("RTC battery/time lost. Connect Wi-Fi to sync NTP.");
+  pinMode(PIN_FP_WAKEUP,INPUT_PULLUP);
+  SPI.begin(18,19,23,PIN_SD_CS);
+  tft.initR(INITR_BLACKTAB);tft.setRotation(1);drawHeader();
+  Wire.begin(21,22);Wire.setTimeOut(100);
+  rtcOK=rtc.begin();
+  mountSD();hardwareReady=true;
+  if(rtcOK&&rtc.lostPower())Serial.println("RTC not set; use dashboard Set RTC or NTP.");
 }
 static void syncRtcNTP(){
  if(!rtcOK||WiFi.status()!=WL_CONNECTED)return;
  configTime(0,0,"pool.ntp.org","time.google.com");
- time_t n=time(nullptr);if(n>1760000000)rtc.adjust(DateTime((uint32_t)n));
+ time_t n=time(nullptr);if(n>1760000000&&lockSD()){rtc.adjust(DateTime((uint32_t)n));unlockSD();}
 }
 static bool cloudRequest(bool get,String endpoint,String body,String &response){
- if(WiFi.status()!=WL_CONNECTED || !strlen(SPA_API_URL) || !strlen(SPA_DEVICE_KEY) || !strlen(SPA_ROOT_CA))return false;
- WiFiClientSecure client;client.setCACert(SPA_ROOT_CA);
- HTTPClient http;String url=String(SPA_API_URL)+endpoint;
+ if(WiFi.status()!=WL_CONNECTED || !strlen(cfg_api_url.c_str()) || !strlen(cfg_device_key.c_str()) || !strlen(cfg_root_ca.c_str()))return false;
+ WiFiClientSecure client;client.setCACert(cfg_root_ca.c_str());
+ HTTPClient http;String url=String(cfg_api_url.c_str())+endpoint;
  if(!http.begin(client,url))return false;
- http.setTimeout(8000);http.addHeader("Authorization",String("Device ")+SPA_DEVICE_KEY);
+ http.setTimeout(8000);http.addHeader("Authorization",String("Device ")+cfg_device_key.c_str());
  int status;
  if(get)status=http.GET();
  else {http.addHeader("Content-Type","application/json");status=http.POST(body);}
@@ -226,7 +322,12 @@ static void uploadBatch(){
  String json,resp;serializeJson(batch,json);
  if(cloudRequest(false,"/api/v1/device/scans",json,resp)){
    DynamicJsonDocument ack(8192);
-   if(deserializeJson(ack,resp)==DeserializationError::Ok && ack["ok"].as<bool>())storeSyncPosition(next);
+   if(deserializeJson(ack,resp)==DeserializationError::Ok && ack["ok"].as<bool>()){
+     JsonArray replies=ack["data"]["events"].as<JsonArray>();
+     bool complete=replies.size()==events.size();
+     for(size_t i=0;complete&&i<events.size();i++)complete=replies[i]["event_id"].as<String>()==events[i]["event_id"].as<String>();
+     if(complete)storeSyncPosition(next);
+   }
  }
 }
 void uploadTask(void*){
@@ -246,15 +347,14 @@ HardwareSerial fpSerial(2); // UART2: GPIO16 RX, GPIO17 TX
 Adafruit_Fingerprint finger(&fpSerial);
 WebServer server(80);
 
-const char *AP_SSID = SPA_AP_SSID;
-const char *AP_PASS = SPA_AP_PASSWORD;
+// AP credentials are read after USB provisioning at boot.
 const uint16_t MAX_STUDENTS = 300;
 const uint8_t SCANS_PER_TEMPLATE = 6;
 // R503Pro manual lists GREEN as Aura LED color index 0x04.
 const uint8_t R503PRO_LED_GREEN = 0x04;
 
 // -------- BUZZER CONFIGURATION --------
-#define BUZZER_PIN 14  // GPIO5; does not conflict with fingerprint D5/D6.
+#define BUZZER_PIN 25
 const bool PASSIVE_BUZZER = true; // false for an ACTIVE buzzer (fixed pitch).
 
 struct SoundNote { uint16_t hz; uint16_t onMs; uint16_t gapMs; };
@@ -521,7 +621,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 <h2>Enrollment · 2 templates × 6 captures</h2>
 <label for="student">Student number (1–300)</label><input id="student" type="number" min="1" max="300" value="1" inputmode="numeric">
 <p class="muted">Same finger for all 12 captures. Lift between captures and vary placement slightly. A short chirp plays after each successful capture; the registration melody plays after both templates are saved.</p>
-<div class="buttons"><button id="enroll" onclick="action('enroll')">AutoEnroll 6+6</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete two templates</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
+<div class="buttons"><button id="enroll" onclick="action('enroll')">AutoEnroll 6+6</button><button class="gray" onclick="setRtc()">Set RTC from phone</button><button class="gray" onclick="downloadScans()">Export SD scans</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete two templates</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
 <div class="notice">Enrollment never overwrites occupied slots automatically. Delete both slots before registering the same student again. Template 2 allows the same finger to be stored twice.</div>
 </section>
 <section class="card">
@@ -550,7 +650,7 @@ function fmtTime(ms){let s=Math.floor(ms/1000);const h=Math.floor(s/3600);s%=360
 async function refresh(){
  try{
   const r=await fetch('/status',{cache:'no-store'}),s=await r.json();
-  $('connection').textContent=s.connected?'Connected':'Offline';$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';
+  $('connection').textContent=(s.connected?'Sensor ready':'Sensor offline')+' · '+(s.sd_ready?'SD ready':'SD error')+' · '+(s.rtc_ready?'RTC detected':'RTC missing')+' · v'+s.firmware;$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';
   const st=$('status');st.textContent=s.message;st.className=s.style;
   $('templateProgress').textContent='Template '+s.template+' / 2';$('scanProgress').textContent=s.completed+' / 12 captures';$('bar').style.width=(s.completed/12*100)+'%';
   $('rMatch').textContent=s.rapid_matches;$('rFail').textContent=s.rapid_failures;$('rTotal').textContent=s.rapid_matches+s.rapid_failures;
@@ -571,9 +671,11 @@ async function action(name){
  const id=$('student').value;
  if(name==='enroll'&&!confirm('Enroll student '+id+' using 12 captures? Both slots must be empty.'))return;
  if(name==='delete'&&!confirm('Delete both fingerprint slots for student '+id+'?'))return;
- try{const r=await fetch('/'+name,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'student='+encodeURIComponent(id)});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
+ try{const r=await fetch('/'+name,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'student='+encodeURIComponent(id)});if(!r.ok){if(r.status===403)adminKey='';alert(await r.text());}}catch(e){alert('Could not contact ESP32')}
  await refresh();
 }
+async function setRtc(){try{const r=await fetch('/time',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'unix='+Math.floor(Date.now()/1000)});alert(await r.text());}catch(e){alert(e.message)}await refresh();}
+async function downloadScans(){try{const r=await fetch('/scans.jsonl',{headers:adminHeaders()});if(!r.ok)throw Error(await r.text());const a=document.createElement('a'),u=URL.createObjectURL(await r.blob());a.href=u;a.download='scans-v5.jsonl';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}catch(e){alert(e.message)}}
 async function rapid(which){
  try{const r=await fetch('/rapid/'+which,{method:'POST',headers:adminHeaders()});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
  await refresh();
@@ -585,7 +687,8 @@ const kinds={1:['MATCH','match'],2:['UNKNOWN','unknown'],3:['ENROLLED','enrolled
 async function refreshLog(){
  if(fetchingLog)return;fetchingLog=true;
  try{
-  const r=await fetch('/logs?after='+lastSeq,{cache:'no-store'});if(!r.ok)return;
+  if(!adminKey)return;
+  const r=await fetch('/logs?after='+lastSeq,{cache:'no-store',headers:{'X-Device-Admin':adminKey}});if(!r.ok)return;
   const data=await r.json();
   for(const a of data.items){
    const [seq,uptime,kind,sid,slot,score,duration]=a;
@@ -679,7 +782,7 @@ bool ready() {
 }
 
 void sendStatus() {
-  uint8_t done = templatesSaved * 6 + completedInTemplate;
+  uint8_t done = (activeTemplate-1)*6 + completedInTemplate;
   if (done > 12) done = 12;
   String json;
   json.reserve(400);
@@ -690,6 +793,11 @@ void sendStatus() {
   json += ",\"rapid_failures\":" + String(rapidFailures);
   json += ",\"last_kind\":" + String(lastResultKind);
   json += ",\"stored\":" + String(storedCount);
+  json += ",\"sd_ready\":" + String(sdOK?"true":"false");
+  json += ",\"firmware\":\"5.0.0\"";
+  json += ",\"rtc_ready\":" + String(rtcOK?"true":"false");
+  json += ",\"finger_touch\":" + String(digitalRead(PIN_FP_WAKEUP)==LOW?"true":"false");
+  json += ",\"wifi_online\":" + String(WiFi.status()==WL_CONNECTED?"true":"false");
   json += ",\"capacity\":" + String(sensorCapacity);
   json += ",\"template\":" + String(activeTemplate);
   json += ",\"completed\":" + String(done);
@@ -737,7 +845,7 @@ void doEnroll() {
   if (first == FINGERPRINT_OK || second == FINGERPRINT_OK) {
     server.send(409,"text/plain","At least one slot is occupied. Use Delete for this student before enrolling again."); return;
   }
-  if (first != 0x0C || second != 0x0C) {
+  if ((first != 0x0C && first != 0x22) || (second != 0x0C && second != 0x22)) {
     server.send(503,"text/plain","Cannot verify both empty slots (communication or sensor error). Check sensor before enrolling."); return;
   }
   activeStudent = student;
@@ -752,6 +860,7 @@ void doEnroll() {
 }
 
 void startIdentifyCommand() {
+  if(sensorCapacity<=1){finish("Sensor capacity unavailable","error");return;}
   setRing(FINGERPRINT_LED_BLUE);
   uint16_t slotsToSearch = 600;
   if (sensorCapacity != 0 && sensorCapacity <= 601) slotsToSearch = sensorCapacity - 1;
@@ -832,6 +941,7 @@ void doDelete() {
   uint16_t student;
   if (!validStudent(student)) return;
   uint16_t slot = firstSlot(student);
+  if(!sensorCapacity||slot+1>=sensorCapacity){server.send(400,"text/plain","Student slots out of sensor range.");return;}
   // Manufacturer's delete command supports deleting a block of two slots.
   uint8_t firstDelete = finger.deleteModel(slot);
   uint8_t secondDelete = finger.deleteModel(slot + 1);
@@ -909,10 +1019,14 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
     else if (step == 15) {
       uint16_t expected = firstSlot(activeStudent) + activeTemplate - 1;
       if (id != expected) { failOperation(0xFE,"AutoEnroll (wrong returned storage ID)"); return; }
-      completedInTemplate = 6;
-      templatesSaved++;
       state = ST_WAIT_LIFT;
       stateStart = millis();
+      // Native success ACK alone is not proof of persistence. Read the slot back.
+      const uint8_t check=finger.loadModel(expected);
+      if(check!=FINGERPRINT_OK){recount();finish("Storage verification failed for slot "+String(expected)+" (code "+String(check,HEX)+").", "error");playSound(2);return;}
+      if(activeTemplate==2 && finger.loadModel(firstSlot(activeStudent))!=FINGERPRINT_OK){recount();finish("Template 1 missing after second enrollment; verify sensor storage.", "error");playSound(2);return;}
+      completedInTemplate = 6;
+      templatesSaved++;
       recount();
       if (activeTemplate == 1) {
         say("Template 1 SAVED in slot " + String(id) + ". REMOVE finger to begin template 2.");
@@ -957,16 +1071,21 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
     matchConfidence = score;
     if (id >= 1 && id <= 600) {
       matchedStudent = studentFromSlot(id);
-      lastResultKind = 1;
-      if (rapidMode) rapidMatches++;
-      appendLog(1, matchedStudent, id, score, searchMs);
       String mark=recordAttendance(id,score);
+      bool saved=mark=="PRESENT"||mark=="RED_MARK"||mark.startsWith("SCAN SAVED:");
+      lastResultKind=saved?1:4;
+      if(rapidMode){if(saved)rapidMatches++;else rapidFailures++;}
+      appendLog(saved?1:4, matchedStudent, id, score, searchMs);
+      if(!saved)lastMark="NOT SAVED: "+mark;
       if(mark=="PRESENT"){
         waitForNextFinger("PRESENT: Student " + String(matchedStudent) + " (slot " + String(id) + ").", "ok");
         playSound(1);
       }else if(mark=="RED_MARK"){
         waitForNextFinger("RED MARK: Student " + String(matchedStudent) + " (slot " + String(id) + ").", "error");
         playSound(5);
+      }else if(mark.startsWith("SCAN SAVED:")){
+        waitForNextFinger(mark+" (not marked present)", "working");
+        playSound(1);
       }else{
         waitForNextFinger("NO ATTENDANCE SAVED: " + mark, "error");
         playSound(2);
@@ -1093,34 +1212,24 @@ void processState() {
 }
 
 bool adminAllowed(){
-  if(strlen(SPA_ADMIN_KEY)<16){server.send(503,"text/plain","Configure a strong SPA_ADMIN_KEY first.");return false;}
+  if(strlen(cfg_admin_key.c_str())<16){server.send(503,"text/plain","Configure a strong device admin key first.");return false;}
   const String received=server.header("X-Device-Admin");
-  if(received.length()!=strlen(SPA_ADMIN_KEY)){server.send(403,"text/plain","Staff device key required.");return false;}
+  if(received.length()!=strlen(cfg_admin_key.c_str())){server.send(403,"text/plain","Staff device key required.");return false;}
   uint8_t mismatch=0;
-  for(size_t i=0;i<received.length();i++)mismatch|=(received[i] ^ SPA_ADMIN_KEY[i]);
+  for(size_t i=0;i<received.length();i++)mismatch|=(received[i] ^ cfg_admin_key.c_str()[i]);
   if(mismatch){server.send(403,"text/plain","Incorrect device administration key.");return false;}
   return true;
 }
+static uint32_t lastSensorRetry=0;
 void setup() {
-  pinMode(BUZZER_PIN, OUTPUT);
-  buzzerOff();
-  Serial.begin(115200);
-  delay(300);
-  fpSerial.begin(57600,SERIAL_8N1,16,17);
-  finger.begin(57600);
-  sensorOK = finger.verifyPassword();
-  if (sensorOK) {
-    if (finger.getParameters() == FINGERPRINT_OK) sensorCapacity = finger.capacity;
-    recount();
-    finish("Sensor ready. Native AutoEnroll 6+6 / AutoIdentify enabled.","working");
-  } else {
-    finish("Sensor not found. Check ESP32 GPIO16/17 and 3.3V wiring.","error");
-  }
-  initHardware();
+  Serial.begin(115200);delay(250);
+  Serial.println("BOOT SMART PRAYER 5.0.0");
   WiFi.mode(WIFI_AP_STA);
-  if(strlen(AP_PASS)<12){Serial.println("ERROR: Set a unique AP password of at least 12 characters");}
-  else WiFi.softAP(AP_SSID,AP_PASS);
-  if (strlen(SPA_WIFI_SSID)) WiFi.begin(SPA_WIFI_SSID,SPA_WIFI_PASSWORD);
+  loadPrivateConfig();ensureSetupCredentials();
+  WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0));
+  bool ap=WiFi.softAP(cfg_ap_ssid.c_str(),cfg_ap_password.c_str(),6,false,4);
+  Serial.println(ap?"AP STARTED":"AP START FAILED");showSetup();
+  if(cfg_wifi_ssid.length())WiFi.begin(cfg_wifi_ssid.c_str(),cfg_wifi_password.c_str());
   const char* headers[]={"X-Device-Admin"};server.collectHeaders(headers,1);
   server.on("/",HTTP_GET,[](){server.send_P(200,"text/html",PAGE);});
   server.on("/status",HTTP_GET,sendStatus);
@@ -1128,22 +1237,49 @@ void setup() {
   server.on("/scan",HTTP_POST,[](){if(adminAllowed())doScan();});
   server.on("/rapid/start",HTTP_POST,[](){if(adminAllowed())doRapidStart();});
   server.on("/rapid/stop",HTTP_POST,[](){if(adminAllowed())doRapidStop();});
-  server.on("/logs",HTTP_GET,handleLogs);
+  server.on("/logs",HTTP_GET,[](){if(adminAllowed())handleLogs();});
   server.on("/logs.csv",HTTP_GET,[](){if(adminAllowed())handleCsv();});
   server.on("/logs/clear",HTTP_POST,[](){if(adminAllowed())clearLogs();});
   server.on("/delete",HTTP_POST,[](){if(adminAllowed())doDelete();});
   server.on("/cancel",HTTP_POST,[](){if(adminAllowed())doCancel();});
   server.on("/beep",HTTP_POST,[](){if(adminAllowed())doBeep();});
+  server.on("/time",HTTP_POST,[](){
+    if(!adminAllowed())return;
+    uint32_t utc=(uint32_t)server.arg("unix").toInt();
+    if(!rtcOK||utc<1760000000UL||!lockSD()){server.send(400,"text/plain","RTC unavailable or invalid time");return;}
+    rtc.adjust(DateTime(utc));unlockSD();server.send(200,"text/plain","RTC updated");
+  });
+  server.on("/scans.jsonl",HTTP_GET,[](){
+    if(!adminAllowed())return;
+    if(!sdOK||!lockSD()){server.send(503,"text/plain","SD unavailable");return;}
+    File f=SD.open(scanFile,FILE_READ);
+    if(!f){unlockSD();server.send(404,"text/plain","No scan journal");return;}
+    server.streamFile(f,"application/x-ndjson");f.close();unlockSD();
+  });
   server.begin();
-  beginUploadWorker();
-  Serial.println("SSID: " + String(AP_SSID));
-  Serial.println("Open: http://" + WiFi.softAPIP().toString());
+  pinMode(BUZZER_PIN,OUTPUT);buzzerOff();
+  initHardware();
+  fpSerial.begin(57600,SERIAL_8N1,16,17);
+  finger.begin(57600);
+  sensorOK=finger.verifyPassword();
+  if(sensorOK&&finger.getParameters()==FINGERPRINT_OK){sensorCapacity=finger.capacity;recount();finish("Sensor ready","working");}
+  else{sensorOK=false;finish("Sensor not ready; retrying automatically","error");}
+  if(cfg_wifi_ssid.length())beginUploadWorker();
+  Serial.println("BOOT COMPLETE");
 }
 void loop() {
+  if(state==ST_IDLE&&!rapidMode)checkProvisioning();
   server.handleClient();
-  if (state == ST_ENROLL_ACTIVE || state == ST_IDENTIFY_ACTIVE || state == ST_CANCELING) processRx();
-  processState();
-  updateSound();
-  updateDeviceUI();
+  if(state==ST_ENROLL_ACTIVE||state==ST_IDENTIFY_ACTIVE||state==ST_CANCELING)processRx();
+  processState();updateSound();updateDeviceUI();
+  if(state==ST_IDLE&&!rapidMode){
+    if(!sdOK&&millis()-lastSdRetry>=5000UL)mountSD();
+    if(!sensorOK&&millis()-lastSensorRetry>=5000UL){
+      lastSensorRetry=millis();discardOldPackets();
+      if(finger.verifyPassword()&&finger.getParameters()==FINGERPRINT_OK){
+        sensorOK=true;sensorCapacity=finger.capacity;recount();finish("Sensor recovered","working");
+      }
+    }
+  }
   yield();
 }

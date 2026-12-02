@@ -2,6 +2,8 @@ import importlib.util
 import os
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 spec=importlib.util.spec_from_file_location('spa_server',os.path.join(os.path.dirname(__file__),'..','server.py'))
 app=importlib.util.module_from_spec(spec);spec.loader.exec_module(app)

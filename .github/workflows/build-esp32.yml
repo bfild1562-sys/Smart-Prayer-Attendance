@@ -1,0 +1,46 @@
+name: Build Smart Prayer ESP32 Firmware
+on:
+  push:
+    branches: ["fix/attendance-reliability-v4.2.2"]
+    paths: ["esp32-firmware/**", ".github/workflows/build-esp32.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["esp32-firmware/**", ".github/workflows/build-esp32.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install classic ESP32 core
+        run: |
+          arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core install esp32:esp32@3.0.7 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+      - name: Install libraries
+        run: |
+          arduino-cli lib update-index
+          arduino-cli lib install "Adafruit Fingerprint Sensor Library" "Adafruit GFX Library" "Adafruit ST7735 and ST7789 Library" "RTClib" "ArduinoJson@6.21.5"
+      - name: Build and stage single merged BIN
+        run: |
+          mkdir -p build/esp32 dist
+          arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all --output-dir build/esp32 esp32-firmware/SmartPrayerESP32
+          test -s build/esp32/SmartPrayerESP32.ino.merged.bin
+          cp build/esp32/SmartPrayerESP32.ino.merged.bin dist/SmartPrayer-v5.0.0-merged.bin
+          sha256sum dist/SmartPrayer-v5.0.0-merged.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmartPrayer-v5.0.0-merged-BIN
+          path: dist/SmartPrayer-v5.0.0-merged.bin
+          if-no-files-found: error
+  server-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r cloud-server/requirements.txt
+      - run: python -m unittest discover -s cloud-server/tests -v

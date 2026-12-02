@@ -34,4 +34,11 @@ class DeviceIntake(unittest.TestCase):
         d=device_api.device_auth(self.db,self.key)
         self.assertEqual(device_api.accept_scans(self.db,d,[self.event('id-closed-4444',42)])['events'][0]['status'],'NO_OPEN_SESSION')
         self.assertEqual(device_api.accept_scans(self.db,d,[self.event('id-unmapped-5555',20,slot=9)])['events'][0]['status'],'UNMAPPED_FINGERPRINT')
+    def test_reject_out_of_range_slots_and_boolean(self):
+        d=device_api.device_auth(self.db,self.key)
+        for slot in (0,601,True):
+            with self.assertRaises(ValueError):
+                device_api.accept_scans(self.db,d,[self.event('bad-slot-1111',20,slot)])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM device_scans").fetchone()[0],0)
+
 if __name__=='__main__':unittest.main()
