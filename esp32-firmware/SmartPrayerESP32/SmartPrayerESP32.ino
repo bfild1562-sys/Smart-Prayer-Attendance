@@ -41,6 +41,10 @@
 #include <ArduinoJson.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
+
+#ifndef ST77XX_NAVY
+#define ST77XX_NAVY 0x000F
+#endif
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <time.h>
