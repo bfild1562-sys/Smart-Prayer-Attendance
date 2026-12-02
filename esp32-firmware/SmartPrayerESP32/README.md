@@ -13,3 +13,5 @@ The local SD attendance journal is `/queue.jsonl`; acknowledged byte offset `/sy
 **Clock:** RTC stores UTC; NTP sync updates RTC when Wi-Fi is available. Display and attendance scheduling use Asia/Colombo (+05:30). If RTC is unset, attendance is not accepted.
 
 **Caveat:** TFT/SD share SPI, so electrical compatibility and chip-select timing need hardware verification. `SPA_ROOT_CA` is required only if central HTTPS upload is enabled. Local-only AP mode does not need a cloud server or TLS certificate.
+
+**Important fingerprint migration warning:** Existing R503Pro templates from the previous firmware use the old two-consecutive-slot layout. The new 750-student layout does not automatically migrate those templates. Do not use attendance scanning with old templates still stored; clear the old sensor database deliberately and re-enroll using the new mapping, or implement/verify a migration first. The firmware does not delete existing templates automatically.
