@@ -14,7 +14,7 @@ class DeviceIntake(unittest.TestCase):
         self.device=device_api.create_device(self.db,'Hall A')
         self.key='Device '+self.device['device_key']
     def tearDown(self):self.db.close();self.temp.cleanup()
-    def event(self,id,minute,slot=1):
+    def event(self,id,minute,slot=0):
         dt=datetime(2026,11,25,15,minute,tzinfo=ZoneInfo('Asia/Colombo'))
         return {'event_id':id,'slot':slot,'at_ms':int(dt.timestamp()*1000),'confidence':175}
     def test_present_late_duplicate(self):
@@ -34,4 +34,16 @@ class DeviceIntake(unittest.TestCase):
         d=device_api.device_auth(self.db,self.key)
         self.assertEqual(device_api.accept_scans(self.db,d,[self.event('id-closed-4444',42)])['events'][0]['status'],'NO_OPEN_SESSION')
         self.assertEqual(device_api.accept_scans(self.db,d,[self.event('id-unmapped-5555',20,slot=9)])['events'][0]['status'],'UNMAPPED_FINGERPRINT')
+
+    def test_primary_and_secondary_banks_map_to_same_student(self):
+        self.assertEqual(device_api.student_number_from_slot(0),1)
+        self.assertEqual(device_api.student_number_from_slot(749),750)
+        self.assertEqual(device_api.student_number_from_slot(750),1)
+        self.assertEqual(device_api.student_number_from_slot(1499),750)
+        dev=device_api.device_auth(self.db,self.key)
+        result=device_api.accept_scans(self.db,dev,[self.event('id-secondary-6666',20,slot=750)])
+        self.assertEqual(result['events'][0]['status'],'PRESENT')
+        row=self.db.execute("SELECT student_id,sensor_slot FROM device_scans WHERE event_id='id-secondary-6666'").fetchone()
+        self.assertEqual(row['student_id'],'s1')
+        self.assertEqual(row['sensor_slot'],750)
 if __name__=='__main__':unittest.main()

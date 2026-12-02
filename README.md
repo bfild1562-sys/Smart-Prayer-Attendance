@@ -2,15 +2,19 @@
 
 A real Android app + Python central service + ESP32/R503Pro firmware codebase. This replaces the previous sequence of small demonstration releases. The chosen mosque illustration is included as the Android launcher icon and on the login screen.
 
-**Android package:** `lk.skilltech.prayer`. **Timezone:** Asia/Colombo. **Capacity:** 300 students / two fingerprint slots per student.
+**Android package:** `lk.skilltech.prayer`. **Timezone:** Asia/Colombo. **Capacity:** 750 students / primary fingerprint plus optional secondary fingerprint (1,500 sensor slots).
 
 ## Included features
 
-**Android (local/offline):** Staff login and one-use invitations, student records, fingerprint number assignment (1–300), persistent schedules for Fajr/Dhuhr/Asr/Maghrib/Isha, linked minute shifts, individual RED MARK allowances, countdown, special events, manual attendance corrections and audit logs, filters and CSV export, monthly summary, on-device SQLite persistence.
+**Android (local/offline):** Staff login and one-use invitations, student records, fingerprint number assignment (1–750), persistent schedules for Fajr/Dhuhr/Asr/Maghrib/Isha, linked minute shifts, individual RED MARK allowances, countdown, special events, manual attendance corrections and audit logs, filters and CSV export, monthly summary, on-device SQLite persistence.
 
 **Central server (when deployed):** Shared staff accounts/invitations, authenticated attendance sync, cloud roster/configuration, conflict checking and idempotent event ingestion from an ESP32, device credentials, scan journal, prayer deadline enforcement, admin-controlled Google Drive authorization and AES-encrypted daily backups. No per-staff Gmail connection. Sync is triggered on phone edits and periodically while the app is open and logged in to central service.
 
 **ESP32 source:** R503Pro native AutoEnroll 6+6 and AutoIdentify (adapted from the NodeMCU prototype), local device setup page, RGB LED, passive buzzer, ILI9341 TFT, DS3231 UTC clock, 8GB SD journal, cached configuration and Wi-Fi/TLS background upload. Sensor model protocol and electrical pinout must still be checked on physical hardware. The ESP32 programming libraries and firmware have **not been hardware-compiled** in this environment.
+
+## Firmware build credentials
+
+The ESP32 access-point name defaults to `SmartPrayer-Device`. To publish a flash-ready firmware artifact from GitHub Actions, add two repository Actions secrets: `SPA_AP_PASSWORD` (at least 12 characters) and `SPA_ADMIN_KEY` (at least 16 characters). The workflow injects them into `config.h` only on the build runner; the credentials are never committed. Without these secrets, CI still compiles the source for validation but deliberately does not publish a firmware binary.
 
 ## Important limitations (not a UI demo, but not a finished deployment)
 
@@ -38,7 +42,7 @@ esp32-firmware/SmartPrayerESP32/      ESP32 Arduino sketch + configuration
 2. Deploy the `cloud-server` using a real HTTPS domain and persistent disk. See `DEPLOY_CENTRAL.md`. Create an administrator on the server; local phone login is not the central account.
 3. In the app **Cloud** tab, enter the HTTPS server URL, then sign in using the central staff account. Changes synchronize while the app is open; the server stores the central records.
 4. As central admin, create an **ESP32 device key** on the Cloud tab. Configure the ESP32 sketch with that key, your Wi-Fi settings and the server TLS root certificate. Keep credentials out of GitHub.
-5. Assign a numeric fingerprint number (1–300) to each student. Student N owns R503Pro template slots `2N-1` and `2N`. The device local enrollment page can perform two native six-scan enrollments.
+5. Assign a numeric fingerprint number (1–750) to each student. Student N uses primary sensor slot `N-1` and optional secondary slot `N+749` (zero-based R503Pro slot IDs). The device local enrollment page can perform two native six-scan enrollments.
 6. Configure prayer start, normal deadline, end and late allowance. Device uses its SD-cached settings when offline. When Wi-Fi returns, the SD queue synchronizes in batches to the server.
 7. The central admin connects institutional Google Drive once using the Web OAuth flow on the Cloud page (after configuring OAuth on the server).
 

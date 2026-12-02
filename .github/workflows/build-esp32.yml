@@ -1,0 +1,96 @@
+name: Build Smart Prayer ESP32 Firmware
+
+on:
+  push:
+    branches:
+      - "repair/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-esp32:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core
+        run: |
+          arduino-cli config init
+          arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core install esp32:esp32 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+
+      - name: Install firmware libraries
+        run: |
+          arduino-cli lib update-index
+          arduino-cli lib install "Adafruit Fingerprint Sensor Library"
+          arduino-cli lib install "Adafruit GFX Library"
+          arduino-cli lib install "Adafruit ST7735 and ST7789 Library"
+          arduino-cli lib install "RTClib"
+          arduino-cli lib install "ArduinoJson@6.21.5"
+
+      - name: Configure private local-device credentials
+        id: device_config
+        env:
+          SPA_AP_SSID: ${{ secrets.SPA_AP_SSID }}
+          SPA_AP_PASSWORD: ${{ secrets.SPA_AP_PASSWORD }}
+          SPA_ADMIN_KEY: ${{ secrets.SPA_ADMIN_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os
+          ssid = os.getenv("SPA_AP_SSID") or "SmartPrayer-Device"
+          password = os.getenv("SPA_AP_PASSWORD", "")
+          admin = os.getenv("SPA_ADMIN_KEY", "")
+          if len(password) < 12 or len(admin) < 16:
+              print("::warning::Firmware compiles, but no flashable artifact is published until SPA_AP_PASSWORD (12+ chars) and SPA_ADMIN_KEY (16+ chars) are set as GitHub Actions secrets.")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write("ready=false\n")
+          else:
+              values = {
+                  "SPA_AP_SSID": ssid, "SPA_AP_PASSWORD": password, "SPA_ADMIN_KEY": admin,
+                  "SPA_WIFI_SSID": "", "SPA_WIFI_PASSWORD": "", "SPA_API_URL": "",
+                  "SPA_DEVICE_ID": "", "SPA_DEVICE_KEY": "", "SPA_ROOT_CA": ""
+              }
+              with open("esp32-firmware/SmartPrayerESP32/config.h", "w", encoding="utf-8") as f:
+                  f.write("#pragma once\n")
+                  for key, value in values.items():
+                      f.write(f"#define {key} {json.dumps(value)}\n")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write("ready=true\n")
+          PY
+
+      - name: Compile ESP32 WROOM-32 firmware
+        run: |
+          mkdir -p build/esp32
+          arduino-cli compile --fqbn esp32:esp32:esp32 \
+            --warnings all \
+            --output-dir build/esp32 \
+            esp32-firmware/SmartPrayerESP32
+
+      - name: Upload firmware binaries
+        if: steps.device_config.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartPrayer-ESP32-Firmware
+          path: build/esp32/*.bin
+          if-no-files-found: error
+          retention-days: 30
+
+  test-central-server:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install server dependencies
+        run: python -m pip install -r cloud-server/requirements.txt
+      - name: Run central API and fingerprint mapping tests
+        run: python -m unittest discover -s cloud-server/tests -v

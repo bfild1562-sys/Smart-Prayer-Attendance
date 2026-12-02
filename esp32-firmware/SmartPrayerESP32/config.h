@@ -1,6 +1,6 @@
 #pragma once
 // Fill privately before compiling. Never commit your real secrets to GitHub.
-#define SPA_AP_SSID "SmartPrayer-Setup"
+#define SPA_AP_SSID "SmartPrayer-Device"
 #define SPA_AP_PASSWORD ""
 #define SPA_ADMIN_KEY "" // 16+ chars, use a unique random secret
 #define SPA_WIFI_SSID ""
