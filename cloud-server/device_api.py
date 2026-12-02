@@ -49,6 +49,12 @@ def current_config(db):
         events=[dict(x) for x in db.execute('SELECT id,title,event_date,opens,deadline,ends,late_minutes,group_name FROM special_events WHERE active=1')],
         students=[dict(x) for x in db.execute('SELECT id,admission,name,group_name,fingerprint_number FROM students WHERE active=1 AND fingerprint_number IS NOT NULL')])
 
+def student_number_from_slot(slot):
+    """Map R503Pro's zero-based primary/secondary banks to student index 1-750."""
+    if not isinstance(slot,int) or not 0<=slot<1500:
+        raise ValueError('Invalid fingerprint slot')
+    return slot+1 if slot<750 else slot-749
+
 def _minute(v):return int(v[:2])*60+int(v[3:])
 
 def pick_session(db, at_ms, student, chosen=None):
@@ -86,9 +92,7 @@ def accept_scans(db,device,events):
             old=db.execute('SELECT status,student_id FROM device_scans WHERE event_id=?',(ident,)).fetchone()
             if old:
                 replies.append({'event_id':ident,'status':old['status'],'student_id':old['student_id'],'duplicate':True});continue
-            # Primary slots 0-749 and optional secondary slots 750-1499
-            # map to student indices 1-750 without overlapping banks.
-            num=(slot+1) if slot<750 else (slot-749)
+            num=student_number_from_slot(slot)
             student=db.execute('SELECT * FROM students WHERE fingerprint_number=? AND active=1',(num,)).fetchone()
             day=datetime.fromtimestamp(stamp/1000,ZONE).strftime('%Y-%m-%d')
             session,status,day,note=(None,None,day,'UNMAPPED_FINGERPRINT') if not student else pick_session(db,stamp,student,x.get('session_key'))
