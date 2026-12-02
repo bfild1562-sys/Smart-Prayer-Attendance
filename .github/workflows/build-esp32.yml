@@ -34,6 +34,36 @@ jobs:
           arduino-cli lib install "RTClib"
           arduino-cli lib install "ArduinoJson@6.21.5"
 
+      - name: Configure private local-device credentials
+        id: device_config
+        env:
+          SPA_AP_SSID: ${{ secrets.SPA_AP_SSID }}
+          SPA_AP_PASSWORD: ${{ secrets.SPA_AP_PASSWORD }}
+          SPA_ADMIN_KEY: ${{ secrets.SPA_ADMIN_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os
+          ssid = os.getenv("SPA_AP_SSID") or "SmartPrayer-Device"
+          password = os.getenv("SPA_AP_PASSWORD", "")
+          admin = os.getenv("SPA_ADMIN_KEY", "")
+          if len(password) < 12 or len(admin) < 16:
+              print("::warning::Firmware compiles, but no flashable artifact is published until SPA_AP_PASSWORD (12+ chars) and SPA_ADMIN_KEY (16+ chars) are set as GitHub Actions secrets.")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write("ready=false\\n")
+          else:
+              values = {
+                  "SPA_AP_SSID": ssid, "SPA_AP_PASSWORD": password, "SPA_ADMIN_KEY": admin,
+                  "SPA_WIFI_SSID": "", "SPA_WIFI_PASSWORD": "", "SPA_API_URL": "",
+                  "SPA_DEVICE_ID": "", "SPA_DEVICE_KEY": "", "SPA_ROOT_CA": ""
+              }
+              with open("esp32-firmware/SmartPrayerESP32/config.h", "w", encoding="utf-8") as f:
+                  f.write("#pragma once\\n")
+                  for key, value in values.items():
+                      f.write(f"#define {key} {json.dumps(value)}\\n")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write("ready=true\\n")
+          PY
+
       - name: Compile ESP32 WROOM-32 firmware
         run: |
           mkdir -p build/esp32
@@ -43,6 +73,7 @@ jobs:
             esp32-firmware/SmartPrayerESP32
 
       - name: Upload firmware binaries
+        if: steps.device_config.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: SmartPrayer-ESP32-Firmware
