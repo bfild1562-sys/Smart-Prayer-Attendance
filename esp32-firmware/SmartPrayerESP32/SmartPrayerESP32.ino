@@ -532,7 +532,7 @@ void handleLogs() {
       if (sent >= 40) { more = true; break; }
       if (!first) result += ',';
       first = false;
-      result += String("[") + String(e.sequence) + ',' + String(e.uptimeMs) + ','.
+      result += String("[") + String(e.sequence) + ',' + String(e.uptimeMs) + ',' +
                 String(e.kind) + ',' + String(e.student) + ',' + String(e.slot) + ',' +
                 String(e.score) + ',' + String(e.durationMs) + ']';
       sent++;
