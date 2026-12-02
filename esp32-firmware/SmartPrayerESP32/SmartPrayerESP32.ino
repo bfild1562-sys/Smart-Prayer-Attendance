@@ -425,33 +425,62 @@ void appendLog(uint8_t kind, uint16_t student, uint16_t slot,
 
 // Only time since boot is available: no RTC is connected yet.
 void handleLogs() {
-  uint32_t after = 0;
-  if (server.hasArg("after")) after = (uint32_t)server.arg("after").toInt();
-  String result;
-  result.reserve(4500);
-  result = "{\"items\":[";
+  uint32_t after = server.hasArg("after") ? (uint32_t)server.arg("after").toInt() : 0;
+  String result = "{\\"items\\":[";
   uint8_t sent = 0;
-  bool first = true;
-  bool more = false;
-  for (uint16_t i = 0; i < logCount; i++) {
-    const LogEntry &e = logBook[(logHead + i) % MAX_LOGS];
-    if (e.sequence <= after) continue;
-    if (sent >= 40) { more = true; break; } // incremental pagination
-    if (!first) result += ',';
-    first = false;
-    result += '[';
-    result += String(e.sequence) + ',' + String(e.uptimeMs) + ',';
-    result += String(e.kind) + ',' + String(e.student) + ',';
-    result += String(e.slot) + ',' + String(e.score) + ',';
-    result += String(e.durationMs) + ']';
-    sent++;
+  bool first = true, more = false;
+
+  // Read the durable SD journal so the dashboard still shows history after reboot.
+  if (sdOK && lockSD()) {
+    File f = SD.open("/fingerprint.csv", FILE_READ);
+    if (f) {
+      while (f.available()) {
+        String row = f.readStringUntil('\\n');
+        row.trim();
+        if (!row.length() || row.startsWith("sequence,")) continue;
+        String fields[8];
+        int from = 0;
+        for (int k=0;k<7;k++) {
+          int comma = row.indexOf(',', from);
+          if (comma < 0) { from = -1; break; }
+          fields[k] = row.substring(from, comma);
+          from = comma + 1;
+        }
+        if (from < 0) continue;
+        fields[7] = row.substring(from);
+        uint32_t seq = (uint32_t)fields[0].toInt();
+        if (seq <= after) continue;
+        if (sent >= 40) { more = true; break; }
+        uint8_t kind = fields[3] == "MATCH" ? 1 : fields[3] == "UNKNOWN" ? 2 :
+                       fields[3] == "ENROLLED" ? 3 : 4;
+        if (!first) result += ',';
+        first = false;
+        result += '[' + String(seq) + ',' + fields[2] + ',' + String(kind) + ',' +
+                  fields[4] + ',' + fields[5] + ',' + fields[6] + ',' + fields[7] + ']';
+        sent++;
+      }
+      f.close();
+    }
+    unlockSD();
+  } else {
+    // Fallback for diagnostics when no SD card is available.
+    for (uint16_t i = 0; i < logCount; i++) {
+      const LogEntry &e = logBook[(logHead + i) % MAX_LOGS];
+      if (e.sequence <= after) continue;
+      if (sent >= 40) { more = true; break; }
+      if (!first) result += ',';
+      first = false;
+      result += '[' + String(e.sequence) + ',' + String(e.uptimeMs) + ',' +
+                String(e.kind) + ',' + String(e.student) + ',' + String(e.slot) + ',' +
+                String(e.score) + ',' + String(e.durationMs) + ']';
+      sent++;
+    }
   }
-  result += "],\"more\":";
+  result += "],\\"more\\":";
   result += more ? "true}" : "false}";
   server.sendHeader("Cache-Control", "no-store");
   server.send(200,"application/json",result);
 }
-
 void handleCsv() {
   server.sendHeader("Content-Disposition", "attachment; filename=R503Pro_fingerprint_log.csv");
   if (!sdOK || !lockSD()) { server.send(503,"text/plain","SD card unavailable; persistent log cannot be exported."); return; }
