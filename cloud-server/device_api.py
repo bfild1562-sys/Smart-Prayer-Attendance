@@ -86,7 +86,9 @@ def accept_scans(db,device,events):
             old=db.execute('SELECT status,student_id FROM device_scans WHERE event_id=?',(ident,)).fetchone()
             if old:
                 replies.append({'event_id':ident,'status':old['status'],'student_id':old['student_id'],'duplicate':True});continue
-            num=(slot+1)//2
+            # Primary slots 0-749 and optional secondary slots 750-1499
+            # map to student indices 1-750 without overlapping banks.
+            num=(slot+1) if slot<750 else (slot-749)
             student=db.execute('SELECT * FROM students WHERE fingerprint_number=? AND active=1',(num,)).fetchone()
             day=datetime.fromtimestamp(stamp/1000,ZONE).strftime('%Y-%m-%d')
             session,status,day,note=(None,None,day,'UNMAPPED_FINGERPRINT') if not student else pick_session(db,stamp,student,x.get('session_key'))
