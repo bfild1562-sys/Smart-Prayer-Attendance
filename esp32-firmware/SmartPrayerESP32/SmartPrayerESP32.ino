@@ -651,7 +651,7 @@ function adminHeaders(){return {'X-Device-Admin':getAdminKey()};}
 
 const $=id=>document.getElementById(id);
 function fmtTime(ms){let s=Math.floor(ms/1000);const h=Math.floor(s/3600);s%=3600;return h.toString().padStart(2,'0')+':'+Math.floor(s/60).toString().padStart(2,'0')+':'+(s%60).toString().padStart(2,'0')}
-function fmtLogTime(value){if(value>1000000000)return new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Colombo',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(new Date(value*1000));return fmtTime(value)}
+function fmtLogTime(value){if(value>1000000000000)return new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Colombo',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(new Date(value));return fmtTime(value)}
 async function refresh(){
  try{
   const r=await fetch('/status',{cache:'no-store'}),s=await r.json();
