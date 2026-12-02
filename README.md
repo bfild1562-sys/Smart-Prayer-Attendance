@@ -38,7 +38,7 @@ esp32-firmware/SmartPrayerESP32/      ESP32 Arduino sketch + configuration
 2. Deploy the `cloud-server` using a real HTTPS domain and persistent disk. See `DEPLOY_CENTRAL.md`. Create an administrator on the server; local phone login is not the central account.
 3. In the app **Cloud** tab, enter the HTTPS server URL, then sign in using the central staff account. Changes synchronize while the app is open; the server stores the central records.
 4. As central admin, create an **ESP32 device key** on the Cloud tab. Configure the ESP32 sketch with that key, your Wi-Fi settings and the server TLS root certificate. Keep credentials out of GitHub.
-5. Assign a numeric fingerprint number (1–300) to each student. Student N owns R503Pro template slots `2N-1` and `2N`. The device local enrollment page can perform two native six-scan enrollments.
+5. Assign a numeric fingerprint number (1–750) to each student. Student N owns R503Pro template slots `2N-1` and `2N`. The device local enrollment page can perform two native six-scan enrollments.
 6. Configure prayer start, normal deadline, end and late allowance. Device uses its SD-cached settings when offline. When Wi-Fi returns, the SD queue synchronizes in batches to the server.
 7. The central admin connects institutional Google Drive once using the Web OAuth flow on the Cloud page (after configuring OAuth on the server).
 
