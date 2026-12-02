@@ -478,7 +478,7 @@ void handleLogs() {
                        fields[3] == "ENROLLED" ? 3 : 4;
         if (!first) result += ',';
         first = false;
-        result += '[' + String(seq) + ',' + fields[2] + ',' + String(kind) + ',' +
+        result += '[' + String(seq) + ',' + String(fields[1].toInt() ? fields[1].toInt() : fields[2].toInt()) + ',' + String(kind) + ',' +
                   fields[4] + ',' + fields[5] + ',' + fields[6] + ',' + fields[7] + ']';
         sent++;
       }
@@ -612,6 +612,7 @@ function adminHeaders(){return {'X-Device-Admin':getAdminKey()};}
 
 const $=id=>document.getElementById(id);
 function fmtTime(ms){let s=Math.floor(ms/1000);const h=Math.floor(s/3600);s%=3600;return h.toString().padStart(2,'0')+':'+Math.floor(s/60).toString().padStart(2,'0')+':'+(s%60).toString().padStart(2,'0')}
+function fmtLogTime(value){if(value>1000000000)return new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Colombo',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(new Date(value*1000));return fmtTime(value)}
 async function refresh(){
  try{
   const r=await fetch('/status',{cache:'no-store'}),s=await r.json();
@@ -657,7 +658,7 @@ async function refreshLog(){
    if(seq<=lastSeq)continue;lastSeq=seq;
    const empty=$('empty');if(empty)empty.remove();
    const tr=document.createElement('tr');const type=kinds[kind]||['ERROR','error'];
-   const cells=[fmtTime(uptime),type[0],sid||'–',slot||'–',score||'–',duration];
+   const cells=[fmtLogTime(uptime),type[0],sid||'–',slot||'–',score||'–',duration];
    cells.forEach((v,i)=>{const td=document.createElement('td');if(i===1){const span=document.createElement('span');span.className='pill '+type[1];span.textContent=v;td.appendChild(span)}else td.textContent=v;tr.appendChild(td)});
    $('logBody').prepend(tr);
   }
