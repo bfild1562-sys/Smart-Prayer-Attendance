@@ -594,7 +594,7 @@ async function refresh(){
   const r=await fetch('/status',{cache:'no-store'}),s=await r.json();
   $('connection').textContent=s.connected?'Connected':'Offline';$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';$('sdstatus').textContent=s.sd_ready?'Ready':'Error';$('rtcstatus').textContent=s.rtc_ready?'Ready':'Error';
   const st=$('status');st.textContent=s.message;st.className=s.style;
-  $('templateProgress').textContent='Template '+s.template+' / 2';const target=s.target||6;$('scanProgress').textContent=s.completed+' / '+target+' captures';$('bar').style.width=(s.completed/target*100)+'%';
+  $('templateProgress').textContent=s.template===2?'Secondary finger':'Primary finger';const target=s.target||6;$('scanProgress').textContent=s.completed+' / '+target+' captures';$('bar').style.width=(s.completed/target*100)+'%';
   $('rMatch').textContent=s.rapid_matches;$('rFail').textContent=s.rapid_failures;$('rTotal').textContent=s.rapid_matches+s.rapid_failures;
   $('rapidTag').textContent=s.rapid?'SCANNING ACTIVE':'INACTIVE';
   $('rapidTag').style.background=s.rapid?'#116e53':'#22476e';
@@ -611,7 +611,7 @@ async function refresh(){
 }
 async function action(name){
  const id=$('student').value;
- if(name==='enroll'&&!confirm('Enroll student '+id+' using 12 captures? Both slots must be empty.'))return;
+ if(name==='enroll'&&!confirm('Enroll student '+id+' using '+($('secondary').checked?'12 captures (two different fingers)':'6 captures (primary finger only)')+'? Selected slots must be empty.'))return;
  if(name==='delete'&&!confirm('Delete both fingerprint slots for student '+id+'?'))return;
  try{const r=await fetch('/'+name,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'student='+encodeURIComponent(id)+(name==='enroll'&&$('secondary').checked?'&secondary=1':'')});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
  await refresh();
@@ -752,6 +752,7 @@ void sendStatus() {
   json += ",\"template\":" + String(activeTemplate);
   json += ",\"completed\":" + String(done);
   json += ",\"target\":" + String(target);
+  json += ",\"secondary_enabled\":" + String(activeSecondaryEnabled ? "true" : "false");
   json += ",\"matched_slot\":" + String(matchedSlot);
   json += ",\"matched_student\":" + String(matchedStudent);
   json += ",\"confidence\":" + String(matchConfidence);
