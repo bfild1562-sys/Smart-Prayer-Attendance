@@ -23,6 +23,8 @@ import java.security.SecureRandom;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.UUID;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import org.json.*;
@@ -174,6 +176,12 @@ public class MainActivity extends Activity {
                 switch(action){
                 case "list":return pack(roster(),null);
                 case "centralStatus":return pack(central.status(),null);
+                case "localDeviceStatus":return pack(localDeviceRequest("/status","GET",null,null),null);
+                case "localDeviceSync":
+                    if(!staff.state().optBoolean("admin",false))throw new IllegalStateException("Administrator access required to sync the ESP32.");
+                    String devicePassword=d.getString("password");
+                    if(devicePassword.length()<12||devicePassword.length()>128)throw new IllegalArgumentException("Enter the ESP32 Wi-Fi password (12–128 characters).");
+                    return pack(localDeviceRequest("/config","POST",devicePassword,localDeviceConfig()),null);
                 case "centralLogin":central.login(d.getString("server"),d.getString("username"),d.getString("password"));return pack(true,null);
                 case "centralRegister":central.register(d.getString("server"),d.getString("username"),d.getString("password"),d.getString("code"));return pack(true,null);
                 case "centralLogout":central.logout();return pack(true,null);
@@ -260,6 +268,49 @@ public class MainActivity extends Activity {
         }
         return result;
     }
+    private JSONObject localDeviceConfig() throws Exception {
+        JSONObject config=new JSONObject().put("timezone","Asia/Colombo");
+        JSONArray schedules=new JSONArray();
+        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT prayer,opens,deadline,ends,late_minutes FROM prayer_schedule ORDER BY prayer",null)){
+            while(c.moveToNext())schedules.put(new JSONObject().put("prayer",c.getString(0)).put("opens",c.getString(1)).put("deadline",c.getString(2)).put("ends",c.getString(3)).put("late_minutes",c.getInt(4)));
+        }
+        JSONArray events=new JSONArray();
+        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT id,title,event_date,opens,deadline,ends,late_minutes,group_name FROM special_events WHERE active=1 ORDER BY event_date",null)){
+            while(c.moveToNext())events.put(new JSONObject().put("id",c.getString(0)).put("title",c.getString(1)).put("event_date",c.getString(2)).put("opens",c.getString(3)).put("deadline",c.getString(4)).put("ends",c.getString(5)).put("late_minutes",c.getInt(6)).put("group_name",c.getString(7)));
+        }
+        JSONArray students=new JSONArray();
+        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT fingerprint_number,name,group_name FROM students WHERE active=1 AND fingerprint_number IS NOT NULL ORDER BY fingerprint_number",null)){
+            while(c.moveToNext())students.put(new JSONObject().put("fingerprint_number",c.getInt(0)).put("name",c.getString(1)).put("group_name",c.getString(2)));
+        }
+        return config.put("schedules",schedules).put("events",events).put("students",students);
+    }
+
+    private JSONObject localDeviceRequest(String path,String method,String password,JSONObject payload) throws Exception {
+        HttpURLConnection connection=(HttpURLConnection)new URL("http://192.168.4.1"+path).openConnection();
+        connection.setRequestMethod(method);
+        connection.setConnectTimeout(3000);
+        connection.setReadTimeout(12000);
+        connection.setRequestProperty("Accept","application/json");
+        if(password!=null)connection.setRequestProperty("X-Device-Admin",password);
+        if(payload!=null){
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type","application/json; charset=utf-8");
+            byte[] bytes=payload.toString().getBytes(StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(bytes.length);
+            try(OutputStream out=connection.getOutputStream()){out.write(bytes);}
+        }
+        int code=connection.getResponseCode();
+        InputStream stream=code>=200&&code<400?connection.getInputStream():connection.getErrorStream();
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        if(stream!=null){try(InputStream in=stream){byte[] buffer=new byte[2048];int n;while((n=in.read(buffer))>0)bytes.write(buffer,0,n);}}
+        String response=new String(bytes.toByteArray(),StandardCharsets.UTF_8);
+        connection.disconnect();
+        if(code<200||code>=300)throw new IOException("ESP32 HTTP "+code+": "+response);
+        JSONObject result=new JSONObject(response);
+        result.put("reachable",true);
+        return result;
+    }
+
     private String field(JSONObject d,String key,int max)throws JSONException{
         String value=d.getString(key).trim();
         if(value.isEmpty()||value.length()>max)throw new IllegalArgumentException("Check the "+key+" field.");
