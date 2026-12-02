@@ -208,6 +208,16 @@ public class MainActivity extends Activity {
                     return pack(true,null);
                 }
                 switch(action){
+                case "fingerprintOpen":{
+                    if(!staff.state().optBoolean("admin"))throw new IllegalStateException("Administrator access required.");
+                    int n=d.getInt("number");
+                    if(n<1||n>750)throw new IllegalArgumentException("Invalid fingerprint number");
+                    runOnUiThread(()->{
+                        try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("http://192.168.4.1/?student="+n)));}
+                        catch(android.content.ActivityNotFoundException e){toast("Install a browser to open the device console.");}
+                    });
+                    return pack(true,null);
+                }
                 case "list":return pack(roster(),null);
                 case "centralStatus":return pack(central.status(),null);
                 case "centralLogin":central.login(d.getString("server"),d.getString("username"),d.getString("password"));return pack(true,null);
@@ -309,7 +319,7 @@ public class MainActivity extends Activity {
         v.put("enrolled",date);v.put("active",d.getBoolean("active")?1:0);
         String fn=d.optString("fingerprint_number","").trim();
         if(fn.isEmpty())v.putNull("fingerprint_number");
-        else{try{int num=Integer.parseInt(fn);if(num<1||num>300)throw new NumberFormatException();v.put("fingerprint_number",num);}catch(NumberFormatException e){throw new IllegalArgumentException("Fingerprint number must be between 1 and 300.");}}
+        else{try{int num=Integer.parseInt(fn);if(num<1||num>750)throw new NumberFormatException();v.put("fingerprint_number",num);}catch(NumberFormatException e){throw new IllegalArgumentException("Fingerprint number must be between 1 and 750.");}}
         SQLiteDatabase db=store.getWritableDatabase();
         db.beginTransaction();
         try{

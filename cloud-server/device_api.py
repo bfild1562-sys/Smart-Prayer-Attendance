@@ -56,12 +56,12 @@ def pick_session(db, at_ms, student, chosen=None):
     minutes=t.hour*60+t.minute+ t.second/60
     candidates=[]
     for s in db.execute('SELECT prayer,opens,deadline,ends,late_minutes FROM prayer_schedule WHERE opens!=""'):
-        start=_minute(s['opens']);normal=_minute(s['deadline']);finish=normal+s['late_minutes']
+        start=_minute(s['opens']);normal=_minute(s['deadline']);finish=min(_minute(s['ends']), normal+s['late_minutes'])
         if start<=minutes<=finish:
             candidates.append((f'prayer:{s["prayer"]}', 'PRESENT' if minutes<=normal else 'RED_MARK'))
     for e in db.execute('SELECT * FROM special_events WHERE active=1 AND event_date=?',(day,)):
         if e['group_name'] and e['group_name'] != student['group_name']: continue
-        start=_minute(e['opens']);normal=_minute(e['deadline']);finish=normal+e['late_minutes']
+        start=_minute(e['opens']);normal=_minute(e['deadline']);finish=min(_minute(e['ends']), normal+e['late_minutes'])
         if start<=minutes<=finish:
             candidates.append((f'event:{e["id"]}', 'PRESENT' if minutes<=normal else 'RED_MARK'))
     if chosen:
@@ -79,17 +79,23 @@ def accept_scans(db,device,events):
             if not isinstance(x,dict):raise ValueError('Invalid scan event')
             ident=x.get('event_id');slot=x.get('slot');stamp=x.get('at_ms');score=x.get('confidence',0)
             if not isinstance(ident,str) or not 8<=len(ident)<=96:raise ValueError('Missing event ID')
-            if type(slot) is not int or not 1<=slot<=600:raise ValueError('Invalid fingerprint slot')
+            version=x.get('mapping_version',1)
+            if type(version) is not int or version not in (1,2):raise ValueError('Unknown fingerprint mapping')
+            lower,upper=(1,600) if version==1 else (0,1499)
+            if type(slot) is not int or not lower<=slot<=upper:raise ValueError('Invalid fingerprint slot')
             if type(stamp) is not int or stamp<1_600_000_000_000 or stamp>int(time.time()*1000)+300_000:
                 raise ValueError('Invalid device timestamp; check RTC/timezone')
             if type(score) is not int or score<0 or score>65535:raise ValueError('Invalid confidence')
             old=db.execute('SELECT status,student_id FROM device_scans WHERE event_id=?',(ident,)).fetchone()
             if old:
                 replies.append({'event_id':ident,'status':old['status'],'student_id':old['student_id'],'duplicate':True});continue
-            num=(slot+1)//2
+            num=(slot+1)//2 if version==1 else slot//2+1
             student=db.execute('SELECT * FROM students WHERE fingerprint_number=? AND active=1',(num,)).fetchone()
             day=datetime.fromtimestamp(stamp/1000,ZONE).strftime('%Y-%m-%d')
             session,status,day,note=(None,None,day,'UNMAPPED_FINGERPRINT') if not student else pick_session(db,stamp,student,x.get('session_key'))
+            if 'student_id' in x and (not student or student['id']!=x['student_id']):
+                student=None
+                note='MAPPING_CHANGED'
             if student and not note:
                 existing=db.execute('SELECT * FROM attendance WHERE student_id=? AND session_key=? AND session_date=?',
                           (student['id'],session,day)).fetchone()
