@@ -1,13 +1,13 @@
 /*
  R503Pro / ESP32 WROOM32 — 750 students, primary + optional secondary finger,
- 6 native AutoEnroll captures/template (12 captures/student).
+ 6 native AutoEnroll captures per finger; optional secondary uses another 6 captures.
 
  Uses manufacturer's native AutoEnroll 0x31 and AutoIdentify 0x32.
- 6 scan events really contribute to each stored template; two templates
- per student. Does not use the previous unverified 4-buffer RegModel path.
+ 6 scan events contribute to each stored template; the secondary template is optional
+ and must be a different finger. Does not use the previous unverified 4-buffer RegModel path.
  Firmware support must be checked on the actual module before deployment.
  To avoid mistakes, auto-enrollment will not overwrite occupied slots.
- Delete the student's two templates manually before re-registering.
+ Delete the selected student's primary and optional secondary slots before re-registering.
 
  Wiring (ONLY for previously verified 6-wire harness):
  Sensor Red  -> ESP32 3V3
@@ -28,8 +28,8 @@
                 piezo negative -> ESP32 GND.
  Use a transistor driver if your buzzer exceeds safe GPIO drive current.
  For active buzzer, set PASSIVE_BUZZER=false below to use distinct beep patterns.
- Connect to SSID R503-Fingerprint and open http://192.168.4.1
- Default password ChangeMe123 — CHANGE BEFORE USING WITH STUDENTS.
+ Connect phone to SSID SmartPrayer-Device and open http://192.168.4.1.
+ Set SPA_AP_PASSWORD as a private GitHub Actions secret; no default password is embedded.
 */
 
 #include <WiFi.h>
@@ -1314,7 +1314,7 @@ void setup() {
   if (sensorOK) {
     if (finger.getParameters() == FINGERPRINT_OK) sensorCapacity = finger.capacity;
     recount();
-    finish("Sensor ready. Native AutoEnroll 6+6 / AutoIdentify enabled.","working");
+    finish("Sensor ready. Native AutoEnroll / full-library AutoIdentify enabled.","working");
   } else {
     finish("Sensor not found. Check ESP32 GPIO16/17 and 3.3V wiring.","error");
   }
