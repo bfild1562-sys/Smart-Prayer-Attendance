@@ -273,7 +273,7 @@ public class MainActivity extends Activity {
         v.put("enrolled",date);v.put("active",d.getBoolean("active")?1:0);
         String fn=d.optString("fingerprint_number","").trim();
         if(fn.isEmpty())v.putNull("fingerprint_number");
-        else{try{int num=Integer.parseInt(fn);if(num<1||num>300)throw new NumberFormatException();v.put("fingerprint_number",num);}catch(NumberFormatException e){throw new IllegalArgumentException("Fingerprint number must be between 1 and 300.");}}
+        else{try{int num=Integer.parseInt(fn);if(num<1||num>750)throw new NumberFormatException();v.put("fingerprint_number",num);}catch(NumberFormatException e){throw new IllegalArgumentException("Fingerprint number must be between 1 and 300.");}}
         SQLiteDatabase db=store.getWritableDatabase();
         db.beginTransaction();
         try{
