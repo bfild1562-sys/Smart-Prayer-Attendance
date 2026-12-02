@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
     private DriveConnection drive;
     private CentralSync central;
     private String exportFrom="",exportTo="";
+    private JSONObject exportFilters=new JSONObject();
     private boolean choosingDocument;
     private volatile boolean restoreInProgress;
     private char[] pendingRestorePassword;
@@ -265,7 +266,13 @@ public class MainActivity extends Activity {
                 case "inviteRevoke":staff.revokeInvite(d.getString("id"));return pack(true,null);
                 case "staffList":return pack(staff.members(),null);
                 case "staffAccess":staff.setAccess(d.getString("id"),d.optBoolean("active"));return pack(true,null);
-                case "attendanceExport":exportFrom=d.optString("from","");exportTo=d.optString("to","");runOnUiThread(()->pickAttendance());return pack(true,null);
+                case "printReport":
+                    runOnUiThread(()->{
+                        android.print.PrintManager printer=(android.print.PrintManager)getSystemService(PRINT_SERVICE);
+                        if(printer!=null && web!=null)printer.print("Prayer attendance report",web.createPrintDocumentAdapter("Prayer attendance report"),null);
+                    });
+                    return pack(true,null);
+                case "attendanceExport":exportFilters=new JSONObject(d.toString());exportFrom=d.optString("from","");exportTo=d.optString("to","");runOnUiThread(()->pickAttendance());return pack(true,null);
                 case "save":save(d,staff.identity());central.requestSync();return pack(true,null);
                 case "export":case "import":
                     runOnUiThread(()->pick(action.equals("export")));return pack(true,null);
@@ -449,12 +456,22 @@ public class MainActivity extends Activity {
             String msg;
             try{
                 if(request==EXPORT_ATTENDANCE){
-                    JSONObject dates=new JSONObject().put("from",exportFrom).put("to",exportTo).put("limit",20000);
-                    JSONArray dataRows=attendance.attendance(dates);
+                    JSONObject dates=new JSONObject(exportFilters.toString()).put("limit",500);
+                    int count=0;
+                    SQLiteDatabase database=store.getReadableDatabase();
+                    database.beginTransactionNonExclusive();
                     try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
-                        out.write(AttendanceStore.csv(dataRows).getBytes(StandardCharsets.UTF_8));
-                    }
-                    msg=dataRows.length()+" attendance records exported.";
+                        while(true){
+                            JSONArray dataRows=attendance.attendance(dates.put("offset",count));
+                            String csv=AttendanceStore.csv(dataRows);
+                            if(count>0)csv=csv.substring(csv.indexOf("\n")+1);
+                            out.write(csv.getBytes(StandardCharsets.UTF_8));
+                            count+=dataRows.length();
+                            if(dataRows.length()<500)break;
+                        }
+                        database.setTransactionSuccessful();
+                    }finally{database.endTransaction();}
+                    msg=count+" attendance records exported.";
                 }else if(request==EXPORT){
                     try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
                         out.write(Csv.encode(roster()).getBytes(StandardCharsets.UTF_8));

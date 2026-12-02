@@ -236,7 +236,8 @@ def sync_batch(db,actor,payload):
 
 def summary(db):
     return {
-     'paged_snapshot':True,
+      'paged_snapshot':True,
+     'verified_students':[r[0] for r in db.execute("SELECT DISTINCT r.student_id FROM reader_slots r JOIN students s ON r.student_id=s.id JOIN devices d ON d.id=r.device_id WHERE r.present=1 AND d.enabled=1 AND s.active=1")],
      'students':db.execute('SELECT COUNT(*) FROM students WHERE active=1').fetchone()[0],
      'attendance':db.execute('SELECT COUNT(*) FROM attendance').fetchone()[0],
      'staff':db.execute('SELECT COUNT(*) FROM staff WHERE active=1').fetchone()[0],
@@ -255,7 +256,12 @@ def dispatch(db,method,path,body,headers):
     if path.startswith('/api/v1/device/'):
         try:
             dev=device_api.device_auth(db,headers.get('Authorization',''))
+            if method=='GET' and path.startswith('/api/v1/device/config-page/'):
+                offset=num(path.rsplit('/',1)[1],'offset',0,750)
+                return device_api.config_page(db,offset)
             if method=='GET' and path=='/api/v1/device/config': return device_api.current_config(db)
+            if method=='POST' and path=='/api/v1/device/slots':return device_api.accept_reader_updates(db,dev,body.get('events'))
+            if method=='POST' and path=='/api/v1/device/heartbeat':return device_api.heartbeat(db,dev,body)
             if method=='POST' and path=='/api/v1/device/scans': return device_api.accept_scans(db,dev,body.get('events'))
             fail('Unknown device operation',404)
         except PermissionError as ex:fail(str(ex),401)
@@ -295,7 +301,7 @@ def dispatch(db,method,path,body,headers):
         except ValueError as ex:fail(str(ex),400)
     if method=='GET' and path=='/api/v1/devices':
         need_admin(actor)
-        return {'devices':[dict(x) for x in db.execute('SELECT id,name,enabled,last_seen FROM devices ORDER BY name')]}
+        return {'devices':[dict(x) for x in db.execute('SELECT d.id,d.name,d.enabled,d.last_seen,h.sd,h.rtc,h.sensor,h.pending_bytes,h.measured_at FROM devices d LEFT JOIN reader_health h ON h.device_id=d.id ORDER BY d.name')]}
     if method=='GET' and path=='/api/v1/device-scans':
         return [dict(x) for x in db.execute('SELECT * FROM device_scans ORDER BY received_at DESC LIMIT 200')]
     if method=='POST' and path=='/api/v1/sync/page':

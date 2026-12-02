@@ -44,6 +44,7 @@ android {
     buildTypes {
         // Keep the existing debug APK workflow, but sign every build with
         // the permanent key so Android can install future APKs as updates.
+        release { signingConfig signingConfigs.stable }
         debug {
             signingConfig signingConfigs.stable
         }

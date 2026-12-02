@@ -23,6 +23,7 @@ jobs:
         run: |
           arduino-cli lib update-index
           arduino-cli lib install "Adafruit Fingerprint Sensor Library@2.1.3" "Adafruit GFX Library@1.11.11" "Adafruit ST7735 and ST7789 Library@1.10.4" "RTClib@2.1.4" "ArduinoJson@6.21.5"
+      - run: arduino-cli lib install --no-deps "Adafruit GFX Library@1.11.11"
       - name: Build and stage single merged BIN
         run: |
           mkdir -p build/esp32 dist
@@ -32,7 +33,7 @@ jobs:
           sha256sum dist/SmartPrayer-ESP32-merged.bin
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartPrayer-v5.0.0-merged-BIN
+          name: SmartPrayer-ESP32-merged
           path: dist/SmartPrayer-ESP32-merged.bin
           if-no-files-found: error
   server-tests:

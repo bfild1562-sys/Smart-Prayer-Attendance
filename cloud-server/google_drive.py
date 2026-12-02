@@ -3,6 +3,7 @@
 OAuth is authorized ONCE by the central admin. Staff never handle Google
 passwords. Backups are server-side AES-encrypted before upload to Drive.
 """
+import io, csv, zipfile, threading
 import base64, hashlib, json, os, secrets, sqlite3, time, urllib.parse, urllib.request
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -88,7 +89,7 @@ def upload_file(access_token,name,data):
     boundary='spabackup'+secrets.token_hex(8)
     body=(('--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+json.dumps({'name':name,'mimeType':'application/octet-stream'})+'\r\n--'+boundary+'\r\nContent-Type: application/octet-stream\r\n\r\n').encode()+data+('\r\n--'+boundary+'--').encode())
     if len(data)>5*1024*1024:
-        url='https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name'
+        url='https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,md5Checksum'
         metadata=json.dumps({'name':name,'mimeType':'application/octet-stream'}).encode()
         init=urllib.request.Request(url,metadata,headers={'Authorization':'Bearer '+access_token,
             'Content-Type':'application/json; charset=utf-8','X-Upload-Content-Type':'application/octet-stream',
@@ -100,19 +101,46 @@ def upload_file(access_token,name,data):
         put=urllib.request.Request(location,data,headers={'Content-Type':'application/octet-stream',
             'Content-Length':str(len(data))},method='PUT')
         with urllib.request.urlopen(put,timeout=180) as response:return json.load(response)
-    url='https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name'
+    url='https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,md5Checksum'
     request=urllib.request.Request(url,body,headers={'Authorization':'Bearer '+access_token,'Content-Type':'multipart/related; boundary='+boundary},method='POST')
     with urllib.request.urlopen(request,timeout=90) as response:return json.load(response)
 
+def encrypted_snapshot(db):
+    # The SQLite backup API includes committed WAL pages from one snapshot.
+    snapshot=sqlite3.connect(':memory:')
+    try:
+        db.backup(snapshot)
+        if snapshot.execute('PRAGMA integrity_check').fetchone()[0]!='ok':
+            raise ValueError('Source snapshot failed integrity check')
+        contents=io.BytesIO()
+        with zipfile.ZipFile(contents,'w',zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr('attendance.sqlite',snapshot.serialize())
+            for table in ('attendance','students','prayer_schedule'):
+                rows=snapshot.execute('SELECT * FROM '+table)
+                output=io.StringIO()
+                writer=csv.writer(output)
+                writer.writerow([column[0] for column in rows.description])
+                for row in rows:
+                    # Keep untrusted text inert when staff open exports in a spreadsheet.
+                    writer.writerow(["'"+v if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v for v in row])
+                archive.writestr(table+'.csv',output.getvalue())
+        return crypt().encrypt(contents.getvalue())
+    finally:
+        snapshot.close()
+
+_backup_lock=threading.Lock()
+
 def backup(db):
-    day=datetime.now(ZoneInfo(UTC)).strftime('%Y-%m-%d')
-    if db.execute('SELECT 1 FROM drive_backups WHERE day=?',(day,)).fetchone():
-        return {'already_backed_up':True,'day':day}
-    db.execute('BEGIN')
-    try: contents=json.dumps(backup_payload(db),separators=(',',':'),ensure_ascii=False).encode()
-    finally: db.execute('COMMIT')
-    encrypted=crypt().encrypt(contents)
-    filename='SmartPrayer_'+day+'_encrypted.spabackup'
-    file=upload_file(token(db),filename,encrypted)
-    with db:db.execute('INSERT INTO drive_backups(day,file_id,file_name,created_at) VALUES(?,?,?,?)',(day,file['id'],filename,int(time.time())))
-    return {'uploaded':True,'file_id':file['id'],'filename':filename,'records_bytes':len(contents)}
+    with _backup_lock:
+        day=datetime.now(ZoneInfo(UTC)).strftime('%Y-%m-%d')
+        if db.execute('SELECT 1 FROM drive_backups WHERE day=?',(day,)).fetchone():
+            return {'already_backed_up':True,'day':day}
+        encrypted=encrypted_snapshot(db)
+        filename='SmartPrayer_'+day+'_database.spabackup'
+        file=upload_file(token(db),filename,encrypted)
+        if file.get('md5Checksum')!=hashlib.md5(encrypted).hexdigest():
+            raise ValueError('Drive returned a different or missing file checksum')
+        with db:
+            db.execute('INSERT INTO drive_backups(day,file_id,file_name,created_at) VALUES(?,?,?,?)',
+                       (day,file['id'],filename,int(time.time())))
+        return {'uploaded':True,'file_id':file['id'],'filename':filename,'encrypted_bytes':len(encrypted)}
