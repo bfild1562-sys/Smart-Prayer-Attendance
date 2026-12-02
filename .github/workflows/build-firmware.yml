@@ -47,6 +47,7 @@ jobs:
           arduino-cli lib install "ArduinoJson@6.21.5"
 
       - name: Inject private local-device credentials
+        id: credentials
         env:
           SPA_AP_PASSWORD: ${{ secrets.SPA_AP_PASSWORD }}
           SPA_ADMIN_KEY: ${{ secrets.SPA_ADMIN_KEY }}
@@ -57,8 +58,10 @@ jobs:
           source = path.read_text()
           password = os.environ.get("SPA_AP_PASSWORD", "")
           admin = os.environ.get("SPA_ADMIN_KEY", "")
-          if len(password) < 12:
-              sys.exit("Missing GitHub secret SPA_AP_PASSWORD (minimum 12 characters). No firmware artifact was built.")
+          has_secret = len(password) >= 12
+          if not has_secret:
+              print("::notice::SPA_AP_PASSWORD is not configured. Compile-only placeholder will be used; no flashable artifact will be uploaded.")
+              password = "CompileOnly-NotForUse-26"
           if admin and len(admin) < 12:
               sys.exit("SPA_ADMIN_KEY must be at least 12 characters when supplied.")
           def replace(name, value):
@@ -71,6 +74,8 @@ jobs:
           if admin:
               replace("SPA_ADMIN_KEY", admin)
           path.write_text(source)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("has_secret=" + ("true" if has_secret else "false") + "\\n")
           PY
 
       - name: Compile for ESP32 Dev Module
@@ -81,6 +86,7 @@ jobs:
             esp32-firmware/SmartPrayerESP32
 
       - name: Upload firmware binary
+        if: steps.credentials.outputs.has_secret == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: SmartPrayer-ESP32-Firmware
