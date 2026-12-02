@@ -1,5 +1,5 @@
 /*
- R503Pro / ESP32 WROOM32 — 300 students, 2 templates/student,
+ R503Pro / ESP32 WROOM32 — 750 students, primary + optional secondary finger,
  6 native AutoEnroll captures/template (12 captures/student).
 
  Uses manufacturer's native AutoEnroll 0x31 and AutoIdentify 0x32.
@@ -780,11 +780,12 @@ void doEnroll() {
 
 void startIdentifyCommand() {
   setRing(FINGERPRINT_LED_BLUE);
-  uint16_t slotsToSearch = 600;
-  if (sensorCapacity != 0 && sensorCapacity <= 601) slotsToSearch = sensorCapacity - 1;
+  // R503Pro AutoIdentify uses a zero-based start ID and a count (not an end ID).
+  uint16_t slotsToSearch = sensorCapacity ? sensorCapacity : 1500;
+  if (slotsToSearch > 1500) slotsToSearch = 1500;
   const uint8_t params[] = {
     MATCH_SECURITY_LEVEL,
-    0, 1, (uint8_t)(slotsToSearch >> 8), (uint8_t)slotsToSearch,
+    0, 0, (uint8_t)(slotsToSearch >> 8), (uint8_t)slotsToSearch,
     1, // return progress packets
     1  // one attempt per AutoIdentify command
   };
