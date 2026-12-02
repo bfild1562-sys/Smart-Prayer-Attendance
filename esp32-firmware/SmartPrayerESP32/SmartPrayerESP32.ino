@@ -63,6 +63,7 @@ uint32_t lastDisplay=0;
 unsigned long lastCloudSync=0;
 DynamicJsonDocument configDoc(65536);
 int nextSeq=0;
+uint16_t studentFromSlot(uint16_t slot);
 String recordAttendance(uint16_t slot,uint16_t confidence);
 void initHardware();
 void loadPersistentLogs();
