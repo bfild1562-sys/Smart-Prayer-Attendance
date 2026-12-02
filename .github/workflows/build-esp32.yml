@@ -30,7 +30,7 @@ jobs:
           arduino-cli lib update-index
           arduino-cli lib install "Adafruit Fingerprint Sensor Library"
           arduino-cli lib install "Adafruit GFX Library"
-          arduino-cli lib install "Adafruit ILI9341"
+          arduino-cli lib install "Adafruit ST7735 and ST7789 Library"
           arduino-cli lib install "RTClib"
           arduino-cli lib install "ArduinoJson@6.21.5"
 
