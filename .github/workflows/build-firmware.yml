@@ -23,6 +23,11 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      - name: Test attendance server and fingerprint slot mapping
+        run: |
+          python3 -m pip install -r cloud-server/requirements.txt
+          python3 -m unittest discover -s cloud-server/tests -p 'test_*.py'
+
       - name: Set up Arduino CLI
         uses: arduino/setup-arduino-cli@v2
 
