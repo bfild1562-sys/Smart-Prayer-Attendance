@@ -405,6 +405,21 @@ void appendLog(uint8_t kind, uint16_t student, uint16_t slot,
   e.slot = slot;
   e.score = score;
   e.durationMs = durationMs > 65535UL ? 65535 : (uint16_t)durationMs;
+
+  // Durable diagnostic history is separate from the attendance queue.
+  if (sdOK && lockSD()) {
+    File logFile = SD.open("/fingerprint.csv", FILE_APPEND);
+    if (logFile) {
+      if (logFile.size() == 0) logFile.println("sequence,utc_epoch,uptime_ms,result,student_id,template_slot,confidence,processing_ms");
+      const char *label = kind==1 ? "MATCH" : kind==2 ? "UNKNOWN" : kind==3 ? "ENROLLED" : "ERROR";
+      uint32_t utc = (rtcOK && !rtc.lostPower()) ? rtc.now().unixtime() : 0;
+      logFile.printf("%lu,%lu,%lu,%s,%u,%u,%u,%u\\n",
+        (unsigned long)e.sequence,(unsigned long)utc,(unsigned long)e.uptimeMs,
+        label,(unsigned)e.student,(unsigned)e.slot,(unsigned)e.score,(unsigned)e.durationMs);
+      logFile.flush(); logFile.close();
+    }
+    unlockSD();
+  }
 }
 
 // Only time since boot is available: no RTC is connected yet.
@@ -437,28 +452,22 @@ void handleLogs() {
 }
 
 void handleCsv() {
-  server.sendHeader("Content-Disposition", "attachment; filename=R503Pro_rapid_test_log.csv");
-  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-  server.send(200,"text/csv","");
-  server.sendContent("sequence,uptime_ms,result,student_id,template_slot,confidence,processing_ms\r\n");
-  String chunk;
-  chunk.reserve(800);
-  for (uint16_t i = 0; i < logCount; i++) {
-    const LogEntry &e = logBook[(logHead + i) % MAX_LOGS];
-    const char *kind = e.kind==1 ? "MATCH" : e.kind==2 ? "UNKNOWN" :
-                       e.kind==3 ? "ENROLLED" : "ERROR";
-    chunk += String(e.sequence) + ',' + String(e.uptimeMs) + ',' + String(kind) + ',';
-    chunk += String(e.student) + ',' + String(e.slot) + ',';
-    chunk += String(e.score) + ',' + String(e.durationMs) + "\r\n";
-    if (chunk.length() > 600) { server.sendContent(chunk); chunk = ""; }
-  }
-  if (chunk.length()) server.sendContent(chunk);
-  server.sendContent("");
+  server.sendHeader("Content-Disposition", "attachment; filename=R503Pro_fingerprint_log.csv");
+  if (!sdOK || !lockSD()) { server.send(503,"text/plain","SD card unavailable; persistent log cannot be exported."); return; }
+  File f = SD.open("/fingerprint.csv", FILE_READ);
+  if (!f) { unlockSD(); server.send(404,"text/plain","No fingerprint log has been recorded yet."); return; }
+  server.streamFile(f,"text/csv");
+  f.close();
+  unlockSD();
 }
 void clearLogs() {
   logHead = 0;
   logCount = 0;
-  server.send(200,"text/plain","Log cleared. This only affects RAM logs.");
+  bool removed = false;
+  if (sdOK && lockSD()) { removed = SD.remove("/fingerprint.csv"); unlockSD(); }
+  server.send(200,"text/plain",
+    removed ? "Fingerprint diagnostic log cleared from SD. Attendance queue was not changed." :
+    sdOK ? "No diagnostic log file existed; attendance queue was not changed." : "SD unavailable; RAM log cleared only.");
 }
 
 const char PAGE[] PROGMEM = R"HTML(
@@ -532,7 +541,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 <div class="smallrow"><span id="templateProgress">Template –</span><span id="scanProgress">0 / 12 scans</span></div>
 </section>
 <section class="card">
-<h2>Live recognition log</h2><p class="muted">Most recent entries at the top. Time column is since ESP32 startup (not clock time). Process ms begins after the capture-progress packet. Up to 350 entries are held in RAM; export before restarting or power loss.</p>
+<h2>Live recognition log</h2><p class="muted">Most recent entries at the top. Live view holds the latest 350 entries in RAM; CSV export is saved on the SD card and survives ESP32 restart. Attendance queue data is stored separately.</p>
 <div class="buttons"><button onclick="downloadCsv()" class="gray">⬇ Export CSV</button><button class="gray" onclick="clearLog()">Clear log</button></div>
 <div class="scroll"><table><thead><tr><th>Uptime</th><th>Result</th><th>Student ID</th><th>Slot</th><th>Score</th><th>Process (ms)</th></tr></thead><tbody id="logBody"><tr id="empty"><td colspan="6">No scans recorded yet.</td></tr></tbody></table></div>
 </section>
