@@ -74,6 +74,16 @@ void beginUploadWorker();
 
 static bool lockSD(){return sdMutex && xSemaphoreTake(sdMutex,pdMS_TO_TICKS(1500))==pdTRUE;}
 static void unlockSD(){xSemaphoreGive(sdMutex);}
+
+// Forward declarations for helpers defined before the sensor/web-server globals.
+extern WebServer server;
+extern Adafruit_Fingerprint finger;
+extern bool sensorOK;
+extern bool legacyTemplatesDetected;
+extern uint16_t storedCount;
+extern uint32_t nextLogSequence;
+void recount();
+uint16_t studentFromSlot(uint16_t slot);
 static String localDay(uint32_t utc){
   DateTime local(utc+19800);char buf[11];snprintf(buf,sizeof(buf),"%04d-%02d-%02d",local.year(),local.month(),local.day());return String(buf);
 }
