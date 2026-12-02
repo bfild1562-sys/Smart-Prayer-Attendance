@@ -158,6 +158,7 @@ void updateDeviceUI(){
  unlockSD();
 }
 static void checkFingerprintLayout() {
+  if (!sensorOK) { legacyTemplatesDetected = false; return; }
   if (sdOK && lockSD()) {
     bool marker = SD.exists("/slot-layout-v2");
     unlockSD();
@@ -888,6 +889,7 @@ void startNativeEnroll(uint8_t templateNumber) {
 }
 
 void doEnroll() {
+  if (!sdOK) { server.send(503,"text/plain","SD card is required for safe fingerprint registration operations."); return; }
   if (legacyTemplatesDetected) { server.send(409,"text/plain","Old fingerprint templates detected. Use the explicit Clear old database action before using the 750-student slot layout."); return; }
   if (!ready()) return;
   uint16_t student;
@@ -959,6 +961,7 @@ void waitForNextFinger(const String &message, const String &style) {
 }
 
 void doScan() {
+  if (!sdOK) { server.send(503,"text/plain","SD card is required for safe fingerprint attendance operations."); return; }
   if (legacyTemplatesDetected) { server.send(409,"text/plain","Old fingerprint templates detected. Use the explicit Clear old database action before using the 750-student slot layout."); return; }
   if (!ready()) return;
   if (storedCount == 0) { server.send(409,"text/plain","No templates stored yet."); return; }
@@ -972,6 +975,7 @@ void doScan() {
 }
 
 void doRapidStart() {
+  if (!sdOK) { server.send(503,"text/plain","SD card is required for safe fingerprint attendance operations."); return; }
   if (legacyTemplatesDetected) { server.send(409,"text/plain","Old fingerprint templates detected. Use the explicit Clear old database action before using the 750-student slot layout."); return; }
   if (!ready()) return;
   if (storedCount == 0) { server.send(409,"text/plain","Enroll at least one fingerprint first."); return; }
