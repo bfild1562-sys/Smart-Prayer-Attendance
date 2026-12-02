@@ -542,7 +542,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 <section class="card"><div class="stats">
 <div class="stat"><span>Sensor</span><strong id="connection">Checking</strong></div>
 <div class="stat"><span>Stored templates</span><strong id="stored">–</strong></div>
-<div class="stat"><span>Capacity</span><strong id="capacity">–</strong></div>
+<div class="stat"><span>Capacity</span><strong id="capacity">–</strong></div>\n<div class="stat"><span>SD card</span><strong id="sdstatus">–</strong></div>\n<div class="stat"><span>RTC clock</span><strong id="rtcstatus">–</strong></div>
 </div></section>
 <section class="card" id="rapid-card">
 <h2>⚡ Rapid recognition test</h2>
@@ -592,7 +592,7 @@ function fmtTime(ms){let s=Math.floor(ms/1000);const h=Math.floor(s/3600);s%=360
 async function refresh(){
  try{
   const r=await fetch('/status',{cache:'no-store'}),s=await r.json();
-  $('connection').textContent=s.connected?'Connected':'Offline';$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';
+  $('connection').textContent=s.connected?'Connected':'Offline';$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';$('sdstatus').textContent=s.sd_ready?'Ready':'Error';$('rtcstatus').textContent=s.rtc_ready?'Ready':'Error';
   const st=$('status');st.textContent=s.message;st.className=s.style;
   $('templateProgress').textContent='Template '+s.template+' / 2';const target=s.target||6;$('scanProgress').textContent=s.completed+' / '+target+' captures';$('bar').style.width=(s.completed/target*100)+'%';
   $('rMatch').textContent=s.rapid_matches;$('rFail').textContent=s.rapid_failures;$('rTotal').textContent=s.rapid_matches+s.rapid_failures;
@@ -740,6 +740,15 @@ void sendStatus() {
   json += ",\"last_kind\":" + String(lastResultKind);
   json += ",\"stored\":" + String(storedCount);
   json += ",\"capacity\":" + String(sensorCapacity);
+  json += ",\"sd_ready\":" + String(sdOK ? "true" : "false");
+  json += ",\"rtc_ready\":" + String(rtcOK ? "true" : "false");
+  uint32_t logBytes = 0;
+  if (sdOK && lockSD()) {
+    File logFile = SD.open("/fingerprint.csv", FILE_READ);
+    if (logFile) { logBytes = logFile.size(); logFile.close(); }
+    unlockSD();
+  }
+  json += ",\"log_bytes\":" + String(logBytes);
   json += ",\"template\":" + String(activeTemplate);
   json += ",\"completed\":" + String(done);
   json += ",\"target\":" + String(target);
