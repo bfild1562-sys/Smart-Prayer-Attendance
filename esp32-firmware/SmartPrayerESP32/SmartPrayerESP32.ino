@@ -516,8 +516,8 @@ void handleLogs() {
         if (!first) result += ',';
         first = false;
         uint32_t utc = (uint32_t)fields[1].toInt();
-        uint32_t displayTime = utc ? utc * 1000UL : (uint32_t)fields[2].toInt();
-        result += '[' + String(seq) + ',' + String(displayTime) + ',' + String(kind) + ',' +
+        uint64_t displayTime = utc ? (uint64_t)utc * 1000ULL : (uint32_t)fields[2].toInt();
+        result += String("[") + String(seq) + ',' + String((unsigned long long)displayTime) + ',' + String(kind) + ',' +
                   fields[4] + ',' + fields[5] + ',' + fields[6] + ',' + fields[7] + ']';
         sent++;
       }
@@ -532,7 +532,7 @@ void handleLogs() {
       if (sent >= 40) { more = true; break; }
       if (!first) result += ',';
       first = false;
-      result += '[' + String(e.sequence) + ',' + String(e.uptimeMs) + ',' +
+      result += String("[") + String(e.sequence) + ',' + String(e.uptimeMs) + ','.
                 String(e.kind) + ',' + String(e.student) + ',' + String(e.slot) + ',' +
                 String(e.score) + ',' + String(e.durationMs) + ']';
       sent++;
