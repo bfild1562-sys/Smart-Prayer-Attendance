@@ -148,7 +148,7 @@ void updateDeviceUI(){
  tft.setTextSize(1);tft.setCursor(5,65);
  tft.setTextColor(phase=="PRESENT"?ST77XX_GREEN:phase=="RED_MARK"?ST77XX_RED:ST77XX_YELLOW,ST77XX_NAVY);
  tft.print(phase.substring(0,24));
- tft.setTextColor(ST77XX_WHITE,ILI9341_NAVY);tft.setTextSize(1);
+ tft.setTextColor(ST77XX_WHITE,ST77XX_NAVY);tft.setTextSize(1);
  tft.setCursor(5,88);tft.print(lastMark.substring(0,45));
  tft.setCursor(5,111);tft.print(sdOK?"SD READY":"SD ERROR");
  tft.setCursor(85,111);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
