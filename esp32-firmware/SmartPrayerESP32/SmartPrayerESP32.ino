@@ -895,8 +895,16 @@ void doBeep() {
 
 void failOperation(uint8_t code, const String &operation) {
   String msg = operation + " failed. Sensor code 0x" + String(code, HEX) + ".";
-  if (code == 0x27) msg += " Duplicate finger: same fingerprint exists in database.";
-  if (code == 0x26) msg += " Timeout: lift and replace finger promptly.";
+  if (code == 0x27) msg += " This fingerprint is already enrolled. Use a genuinely different finger for the secondary template.";
+  if (code == 0x26) msg += " Timeout: lift and replace the finger promptly.";
+  if (code == 0x07) msg += " Finger image is too small or has too few feature points. Clean and dry the finger, place the centre flat, hold still, and avoid pressing too hard.";
+  if (code == 0x06) msg += " Finger image is too disordered. Reposition the finger and keep it still.";
+  if (code == 0x03) msg += " The sensor could not complete enrollment. Retry with a clean, dry finger.";
+  if (code == 0x0A) msg += " The sensor could not merge the six captures into a template.";
+  if (code == 0x0C) msg += " The sensor could not read a template or the stored template is invalid.";
+  if (code == 0x18) msg += " Flash write failed; check sensor power stability.";
+  if (code == 0x1F) msg += " Fingerprint library is full.";
+  if (code == 0x22) msg += " The requested fingerprint template slot is empty.";
   if (code == 0xFC) msg += " Auto command unsupported by this firmware.";
   if (templatesSaved != 0 && operation == "AutoEnroll") msg += " Template 1 already stored. Delete both slots before retrying.";
   finish(msg,"error");
