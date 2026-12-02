@@ -1109,12 +1109,14 @@ void processState() {
 }
 
 bool adminAllowed(){
-  if(strlen(SPA_ADMIN_KEY)<16){server.send(503,"text/plain","Configure a strong SPA_ADMIN_KEY first.");return false;}
+  // If no separate admin key is configured, reuse the private AP password.
+  const char *adminKey = strlen(SPA_ADMIN_KEY) >= 12 ? SPA_ADMIN_KEY : SPA_AP_PASSWORD;
+  if(strlen(adminKey)<12){server.send(503,"text/plain","Device password is not configured. Add SPA_AP_PASSWORD as a private build secret.");return false;}
   const String received=server.header("X-Device-Admin");
-  if(received.length()!=strlen(SPA_ADMIN_KEY)){server.send(403,"text/plain","Staff device key required.");return false;}
+  if(received.length()!=strlen(adminKey)){server.send(403,"text/plain","Device password required.");return false;}
   uint8_t mismatch=0;
-  for(size_t i=0;i<received.length();i++)mismatch|=(received[i] ^ SPA_ADMIN_KEY[i]);
-  if(mismatch){server.send(403,"text/plain","Incorrect device administration key.");return false;}
+  for(size_t i=0;i<received.length();i++)mismatch|=(received[i] ^ adminKey[i]);
+  if(mismatch){server.send(403,"text/plain","Incorrect device password.");return false;}
   return true;
 }
 void setup() {
