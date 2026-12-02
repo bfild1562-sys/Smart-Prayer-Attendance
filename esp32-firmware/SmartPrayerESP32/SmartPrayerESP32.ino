@@ -117,8 +117,8 @@ String recordAttendance(uint16_t slot,uint16_t confidence){
   String phase=findWindow(utc,studentFromSlot(slot));if(phase!="PRESENT"&&phase!="RED_MARK")return phase;
   if(!sdOK)return "SD ERROR";
   StaticJsonDocument<300> doc;
-  doc["event_id"]=String(SPA_DEVICE_ID)+"-"+String(utc)+"-"+String(slot)+"-"+String(++nextSeq);
-  doc["slot"]=slot;doc["confidence"]=confidence;
+  doc["event_id"]=String(SPA_DEVICE_ID)+"-"+String(utc)+"-"+String(slot+1)+"-"+String(++nextSeq);
+  doc["slot"]=slot+1;doc["confidence"]=confidence;
   doc["at_ms"]=(uint64_t)utc*1000ULL;
   String line;serializeJson(doc,line);
   if(!lockSD())return "SD BUSY";
@@ -403,7 +403,7 @@ void appendLog(uint8_t kind, uint16_t student, uint16_t slot,
   e.uptimeMs = millis();
   e.kind = kind;
   e.student = student;
-  e.slot = slot;
+  e.slot = (kind==1 || kind==3) ? slot+1 : slot;
   e.score = score;
   e.durationMs = durationMs > 65535UL ? 65535 : (uint16_t)durationMs;
 
@@ -991,7 +991,7 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
   else if (step == 2) say("Fingerprint processed; searching templates...");
   else if (step == 3) {
     searchMs = millis() - (firstCaptureAt ? firstCaptureAt : stateStart);
-    matchedSlot = id;
+    matchedSlot = id + 1;
     matchConfidence = score;
     if (id < 1500) {
       matchedStudent = studentFromSlot(id);
@@ -1000,10 +1000,10 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
       appendLog(1, matchedStudent, id, score, searchMs);
       String mark=recordAttendance(id,score);
       if(mark=="PRESENT"){
-        waitForNextFinger("PRESENT: Student " + String(matchedStudent) + " (slot " + String(id) + ").", "ok");
+        waitForNextFinger("PRESENT: Student " + String(matchedStudent) + " (slot " + String(id + 1) + ").", "ok");
         playSound(1);
       }else if(mark=="RED_MARK"){
-        waitForNextFinger("RED MARK: Student " + String(matchedStudent) + " (slot " + String(id) + ").", "error");
+        waitForNextFinger("RED MARK: Student " + String(matchedStudent) + " (slot " + String(id + 1) + ").", "error");
         playSound(5);
       }else{
         waitForNextFinger("NO ATTENDANCE SAVED: " + mark, "error");
