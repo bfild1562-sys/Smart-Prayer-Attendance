@@ -156,9 +156,11 @@ void updateDeviceUI(){
 void initHardware(){
   sdMutex=xSemaphoreCreateMutex();
   SPI.begin(18,19,23);
+  // Both devices share SPI: keep the inactive chip-select HIGH before either init.
+  pinMode(PIN_TFT_CS,OUTPUT);digitalWrite(PIN_TFT_CS,HIGH);
   pinMode(PIN_SD_CS,OUTPUT);digitalWrite(PIN_SD_CS,HIGH);
   pinMode(PIN_TFT_BL,OUTPUT);digitalWrite(PIN_TFT_BL,HIGH);
-  tft.begin();tft.setRotation(1);drawHeader();
+  tft.begin();tft.setRotation(1);digitalWrite(PIN_TFT_CS,HIGH);drawHeader();
   sdOK=SD.begin(PIN_SD_CS,SPI,4000000);
   Wire.begin(21,22);rtcOK=rtc.begin();
   if(sdOK)loadConfig();
@@ -520,9 +522,9 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 <section class="card">
 <h2>Enrollment · 2 templates × 6 captures</h2>
 <label for="student">Student number (1–300)</label><input id="student" type="number" min="1" max="300" value="1" inputmode="numeric">
-<p class="muted">Same finger for all 12 captures. Lift between captures and vary placement slightly. A short chirp plays after each successful capture; the registration melody plays after both templates are saved.</p>
+<p class="muted">Use one finger for Template 1 (6 captures), then a DIFFERENT finger for Template 2 (6 captures). Lift and reposition between captures. A short chirp plays after each successful capture; the registration melody plays after both templates are saved.</p>
 <div class="buttons"><button id="enroll" onclick="action('enroll')">AutoEnroll 6+6</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete two templates</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
-<div class="notice">Enrollment never overwrites occupied slots automatically. Delete both slots before registering the same student again. Template 2 allows the same finger to be stored twice.</div>
+<div class="notice">Enrollment never overwrites occupied slots. Template 1 uses one finger for 6 captures; Template 2 requires a different finger for 6 captures. The sensor rejects duplicate fingerprints.</div>
 </section>
 <section class="card">
 <h2>Live sensor status</h2><div id="status">Connecting…</div>
@@ -708,18 +710,18 @@ void startNativeEnroll(uint8_t templateNumber) {
   activeTemplate = templateNumber;
   completedInTemplate = 0;
   const uint16_t slot = firstSlot(activeStudent) + templateNumber - 1;
-  // Cover existing ID: NO. Duplicate finger: NO for template 1,
-  // YES for template 2 (must be same student/finger).
+  // Cover existing ID: NO. Reject duplicate fingerprints for BOTH templates.
+  // Template 2 must be a different finger from template 1.
   // Return each step: YES. Require lifting between images: YES.
   const uint8_t params[] = {
     (uint8_t)(slot >> 8), (uint8_t)slot,
-    0, (uint8_t)(templateNumber == 2 ? 1 : 0), 1, 1
+    0, 0, 1, 1
   };
   discardOldPackets();
   state = ST_ENROLL_ACTIVE;
   stateStart = millis();
   statusStyle = "working";
-  say("Template " + String(templateNumber) + "/2: place the SAME finger. Scan 1/6. Lift between captures.");
+  say(templateNumber == 1 ? "Template 1/2: place the first finger. Scan 1/6; lift between captures." : "Template 2/2: use a DIFFERENT finger. Scan 1/6; lift between captures.");
   sendFP(0x31, params, sizeof(params));
 }
 
@@ -737,8 +739,11 @@ void doEnroll() {
   if (first == FINGERPRINT_OK || second == FINGERPRINT_OK) {
     server.send(409,"text/plain","At least one slot is occupied. Use Delete for this student before enrolling again."); return;
   }
-  if (first != 0x0C || second != 0x0C) {
-    server.send(503,"text/plain","Cannot verify both empty slots (communication or sensor error). Check sensor before enrolling."); return;
+  if (first != FINGERPRINT_NOTFOUND || second != FINGERPRINT_NOTFOUND) {
+    server.send(503,"text/plain",
+      "Cannot confirm both slots are empty. Slot 1 sensor code 0x" + String(first, HEX) +
+      ", slot 2 sensor code 0x" + String(second, HEX) +
+      ". Empty slots must return FINGERPRINT_NOTFOUND (0x09)."); return;
   }
   activeStudent = student;
   templatesSaved = 0;
@@ -836,7 +841,9 @@ void doDelete() {
   uint8_t firstDelete = finger.deleteModel(slot);
   uint8_t secondDelete = finger.deleteModel(slot + 1);
   recount();
-  if (firstDelete == FINGERPRINT_OK && secondDelete == FINGERPRINT_OK) {
+  const bool firstGone = firstDelete == FINGERPRINT_OK || firstDelete == FINGERPRINT_NOTFOUND;
+  const bool secondGone = secondDelete == FINGERPRINT_OK || secondDelete == FINGERPRINT_NOTFOUND;
+  if (firstGone && secondGone) {
     finish("Student " + String(student) + ": both templates deleted.", "ok");
     server.send(200,"text/plain","Both templates deleted.");
   } else {
