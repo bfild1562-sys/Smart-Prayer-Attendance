@@ -236,6 +236,7 @@ public class MainActivity extends Activity {
                 }
             }catch(android.database.sqlite.SQLiteConstraintException e){return pack(null,"This admission number is already in use.");}
             catch(IllegalArgumentException|IllegalStateException e){return pack(null,e.getMessage());}
+            catch(IOException e){return pack(null,e.getMessage()==null?"ESP32 connection failed.":e.getMessage());}
             catch(Exception e){return pack(null,"Could not complete this operation.");}
         }
     }
@@ -289,8 +290,8 @@ public class MainActivity extends Activity {
     private JSONObject localDeviceRequest(String path,String method,String password,JSONObject payload) throws Exception {
         HttpURLConnection connection=(HttpURLConnection)new URL("http://192.168.4.1"+path).openConnection();
         connection.setRequestMethod(method);
-        connection.setConnectTimeout(3000);
-        connection.setReadTimeout(12000);
+        connection.setConnectTimeout(2000);
+        connection.setReadTimeout(path.equals("/status")?2000:20000);
         connection.setRequestProperty("Accept","application/json");
         if(password!=null)connection.setRequestProperty("X-Device-Admin",password);
         if(payload!=null){
