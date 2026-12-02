@@ -203,6 +203,44 @@ static bool cloudRequest(bool get,String endpoint,String body,String &response){
  if(status==200)response=http.getString();
  http.end();return status==200;
 }
+static void handleConfigUpload() {
+  if (!sdOK) { server.send(503,"text/plain","SD card unavailable."); return; }
+  String body = server.arg("plain");
+  if (body.length() < 2 || body.length() > 60000) {
+    server.send(413,"text/plain","Configuration payload must be between 2 and 60000 bytes."); return;
+  }
+  DynamicJsonDocument incoming(65536);
+  DeserializationError error = deserializeJson(incoming, body);
+  if (error || !incoming.is<JsonObject>()) {
+    server.send(400,"text/plain","Invalid configuration JSON."); return;
+  }
+  JsonArray students = incoming["students"].as<JsonArray>();
+  JsonArray schedules = incoming["schedules"].as<JsonArray>();
+  JsonArray events = incoming["events"].as<JsonArray>();
+  if (students.isNull() || schedules.isNull() || events.isNull() || students.size() > 750 || schedules.size() > 5 || events.size() > 600) {
+    server.send(400,"text/plain","Configuration needs students (max 750), schedules (max 5) and events (max 600)."); return;
+  }
+  bool seen[751] = {false};
+  for (JsonObject student : students) {
+    int number = student["fingerprint_number"] | 0;
+    if (number < 1 || number > 750 || seen[number] || !student["name"].is<const char*>()) {
+      server.send(400,"text/plain","Invalid or duplicate student fingerprint number. Use unique numbers 1–750."); return;
+    }
+    seen[number] = true;
+  }
+  if (!lockSD()) { server.send(503,"text/plain","SD card busy; retry configuration sync."); return; }
+  File out = SD.open("/config.tmp", FILE_WRITE);
+  if (!out) { unlockSD(); server.send(500,"text/plain","Cannot create SD configuration file."); return; }
+  size_t written = serializeJson(incoming, out);
+  out.flush(); out.close();
+  if (!written) { SD.remove("/config.tmp"); unlockSD(); server.send(500,"text/plain","SD configuration write failed."); return; }
+  SD.remove("/config.json");
+  bool renamed = SD.rename("/config.tmp", "/config.json");
+  unlockSD();
+  if (!renamed || !loadConfig()) { server.send(500,"text/plain","Configuration was written but could not be activated."); return; }
+  server.send(200,"application/json","{\\"ok\\":true,\\"students\\":" + String(students.size()) + ",\\"schedules\\":" + String(schedules.size()) + ",\\"events\\":" + String(events.size()) + "}");
+}
+
 static void refreshConfig(){
  String body;if(!cloudRequest(true,"/api/v1/device/config","",body))return;
  DynamicJsonDocument fresh(65536);
@@ -1228,6 +1266,7 @@ void setup() {
   const char* headers[]={"X-Device-Admin"};server.collectHeaders(headers,1);
   server.on("/",HTTP_GET,[](){server.send_P(200,"text/html",PAGE);});
   server.on("/status",HTTP_GET,sendStatus);
+  server.on("/config",HTTP_POST,[](){if(adminAllowed())handleConfigUpload();});
   server.on("/enroll",HTTP_POST,[](){if(adminAllowed())doEnroll();});
   server.on("/scan",HTTP_POST,[](){if(adminAllowed())doScan();});
   server.on("/rapid/start",HTTP_POST,[](){if(adminAllowed())doRapidStart();});
