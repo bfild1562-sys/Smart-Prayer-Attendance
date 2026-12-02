@@ -621,7 +621,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 <h2>Enrollment · 2 templates × 6 captures</h2>
 <label for="student">Student number (1–300)</label><input id="student" type="number" min="1" max="300" value="1" inputmode="numeric">
 <p class="muted">Same finger for all 12 captures. Lift between captures and vary placement slightly. A short chirp plays after each successful capture; the registration melody plays after both templates are saved.</p>
-<div class="buttons"><button id="enroll" onclick="action('enroll')">AutoEnroll 6+6</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete two templates</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
+<div class="buttons"><button id="enroll" onclick="action('enroll')">AutoEnroll 6+6</button><button class="gray" onclick="setRtc()">Set RTC from phone</button><button class="gray" onclick="downloadScans()">Export SD scans</button><button id="scan" class="gray" onclick="action('scan')">One-shot scan</button><button id="del" class="red" onclick="action('delete')">Delete two templates</button><button id="cancel" class="gray" onclick="action('cancel')" disabled>Cancel</button></div>
 <div class="notice">Enrollment never overwrites occupied slots automatically. Delete both slots before registering the same student again. Template 2 allows the same finger to be stored twice.</div>
 </section>
 <section class="card">
@@ -650,7 +650,7 @@ function fmtTime(ms){let s=Math.floor(ms/1000);const h=Math.floor(s/3600);s%=360
 async function refresh(){
  try{
   const r=await fetch('/status',{cache:'no-store'}),s=await r.json();
-  $('connection').textContent=(s.connected?'Sensor ready':'Sensor offline')+' · '+(s.sd_ready?'SD ready':'SD error')+' · '+(s.wifi_online?'Wi-Fi online':'Wi-Fi offline');$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';
+  $('connection').textContent=(s.connected?'Sensor ready':'Sensor offline')+' · '+(s.sd_ready?'SD ready':'SD error')+' · '+(s.rtc_ready?'RTC detected':'RTC missing')+' · v'+s.firmware;$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';
   const st=$('status');st.textContent=s.message;st.className=s.style;
   $('templateProgress').textContent='Template '+s.template+' / 2';$('scanProgress').textContent=s.completed+' / 12 captures';$('bar').style.width=(s.completed/12*100)+'%';
   $('rMatch').textContent=s.rapid_matches;$('rFail').textContent=s.rapid_failures;$('rTotal').textContent=s.rapid_matches+s.rapid_failures;
@@ -674,6 +674,8 @@ async function action(name){
  try{const r=await fetch('/'+name,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'student='+encodeURIComponent(id)});if(!r.ok){if(r.status===403)adminKey='';alert(await r.text());}}catch(e){alert('Could not contact ESP32')}
  await refresh();
 }
+async function setRtc(){try{const r=await fetch('/time',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...adminHeaders()},body:'unix='+Math.floor(Date.now()/1000)});alert(await r.text());}catch(e){alert(e.message)}await refresh();}
+async function downloadScans(){try{const r=await fetch('/scans.jsonl',{headers:adminHeaders()});if(!r.ok)throw Error(await r.text());const a=document.createElement('a'),u=URL.createObjectURL(await r.blob());a.href=u;a.download='scans-v5.jsonl';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}catch(e){alert(e.message)}}
 async function rapid(which){
  try{const r=await fetch('/rapid/'+which,{method:'POST',headers:adminHeaders()});if(!r.ok)alert(await r.text())}catch(e){alert('Could not contact ESP32')}
  await refresh();
@@ -792,6 +794,9 @@ void sendStatus() {
   json += ",\"last_kind\":" + String(lastResultKind);
   json += ",\"stored\":" + String(storedCount);
   json += ",\"sd_ready\":" + String(sdOK?"true":"false");
+  json += ",\"firmware\":\"5.0.0\"";
+  json += ",\"rtc_ready\":" + String(rtcOK?"true":"false");
+  json += ",\"finger_touch\":" + String(digitalRead(PIN_FP_WAKEUP)==LOW?"true":"false");
   json += ",\"wifi_online\":" + String(WiFi.status()==WL_CONNECTED?"true":"false");
   json += ",\"capacity\":" + String(sensorCapacity);
   json += ",\"template\":" + String(activeTemplate);
@@ -1215,28 +1220,16 @@ bool adminAllowed(){
   if(mismatch){server.send(403,"text/plain","Incorrect device administration key.");return false;}
   return true;
 }
+static uint32_t lastSensorRetry=0;
 void setup() {
-  pinMode(BUZZER_PIN, OUTPUT);
-  buzzerOff();
-  Serial.begin(115200);
-  delay(300);
-  loadPrivateConfig();
-  Serial.println("USB configuration: send PROVISION followed by one JSON line; see README.");
-  fpSerial.begin(57600,SERIAL_8N1,16,17);
-  finger.begin(57600);
-  sensorOK = finger.verifyPassword();
-  if (sensorOK) {
-    if (finger.getParameters() == FINGERPRINT_OK) sensorCapacity = finger.capacity;
-    recount();
-    finish("Sensor ready. Native AutoEnroll 6+6 / AutoIdentify enabled.","working");
-  } else {
-    finish("Sensor not found. Check ESP32 GPIO16/17 and 3.3V wiring.","error");
-  }
-  initHardware();
+  Serial.begin(115200);delay(250);
+  Serial.println("BOOT SMART PRAYER 5.0.0");
   WiFi.mode(WIFI_AP_STA);
-  if(cfg_ap_password.length()<12){Serial.println("ERROR: Set a unique AP password of at least 12 characters");}
-  else WiFi.softAP(cfg_ap_ssid.c_str(),cfg_ap_password.c_str());
-  if (strlen(cfg_wifi_ssid.c_str())) WiFi.begin(cfg_wifi_ssid.c_str(),cfg_wifi_password.c_str());
+  loadPrivateConfig();ensureSetupCredentials();
+  WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0));
+  bool ap=WiFi.softAP(cfg_ap_ssid.c_str(),cfg_ap_password.c_str(),6,false,4);
+  Serial.println(ap?"AP STARTED":"AP START FAILED");showSetup();
+  if(cfg_wifi_ssid.length())WiFi.begin(cfg_wifi_ssid.c_str(),cfg_wifi_password.c_str());
   const char* headers[]={"X-Device-Admin"};server.collectHeaders(headers,1);
   server.on("/",HTTP_GET,[](){server.send_P(200,"text/html",PAGE);});
   server.on("/status",HTTP_GET,sendStatus);
@@ -1250,17 +1243,43 @@ void setup() {
   server.on("/delete",HTTP_POST,[](){if(adminAllowed())doDelete();});
   server.on("/cancel",HTTP_POST,[](){if(adminAllowed())doCancel();});
   server.on("/beep",HTTP_POST,[](){if(adminAllowed())doBeep();});
+  server.on("/time",HTTP_POST,[](){
+    if(!adminAllowed())return;
+    uint32_t utc=(uint32_t)server.arg("unix").toInt();
+    if(!rtcOK||utc<1760000000UL||!lockSD()){server.send(400,"text/plain","RTC unavailable or invalid time");return;}
+    rtc.adjust(DateTime(utc));unlockSD();server.send(200,"text/plain","RTC updated");
+  });
+  server.on("/scans.jsonl",HTTP_GET,[](){
+    if(!adminAllowed())return;
+    if(!sdOK||!lockSD()){server.send(503,"text/plain","SD unavailable");return;}
+    File f=SD.open(scanFile,FILE_READ);
+    if(!f){unlockSD();server.send(404,"text/plain","No scan journal");return;}
+    server.streamFile(f,"application/x-ndjson");f.close();unlockSD();
+  });
   server.begin();
-  beginUploadWorker();
-  Serial.println("SSID: " + cfg_ap_ssid);
-  Serial.println("Open: http://" + WiFi.softAPIP().toString());
+  pinMode(BUZZER_PIN,OUTPUT);buzzerOff();
+  initHardware();
+  fpSerial.begin(57600,SERIAL_8N1,16,17);
+  finger.begin(57600);
+  sensorOK=finger.verifyPassword();
+  if(sensorOK&&finger.getParameters()==FINGERPRINT_OK){sensorCapacity=finger.capacity;recount();finish("Sensor ready","working");}
+  else{sensorOK=false;finish("Sensor not ready; retrying automatically","error");}
+  if(cfg_wifi_ssid.length())beginUploadWorker();
+  Serial.println("BOOT COMPLETE");
 }
 void loop() {
   if(state==ST_IDLE&&!rapidMode)checkProvisioning();
   server.handleClient();
-  if (state == ST_ENROLL_ACTIVE || state == ST_IDENTIFY_ACTIVE || state == ST_CANCELING) processRx();
-  processState();
-  updateSound();
-  updateDeviceUI();
+  if(state==ST_ENROLL_ACTIVE||state==ST_IDENTIFY_ACTIVE||state==ST_CANCELING)processRx();
+  processState();updateSound();updateDeviceUI();
+  if(state==ST_IDLE&&!rapidMode){
+    if(!sdOK&&millis()-lastSdRetry>=5000UL)mountSD();
+    if(!sensorOK&&millis()-lastSensorRetry>=5000UL){
+      lastSensorRetry=millis();discardOldPackets();
+      if(finger.verifyPassword()&&finger.getParameters()==FINGERPRINT_OK){
+        sensorOK=true;sensorCapacity=finger.capacity;recount();finish("Sensor recovered","working");
+      }
+    }
+  }
   yield();
 }
