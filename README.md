@@ -4,6 +4,7 @@ A real Android app + Python central service + ESP32/R503Pro firmware codebase. T
 
 **Android package:** `lk.skilltech.prayer`. **Timezone:** Asia/Colombo. **Capacity:** 750 students / one primary slot plus an optional secondary slot per student.
 
+**Important fingerprint migration warning:** Existing R503Pro templates from the previous firmware use the old two-consecutive-slot layout. The new 750-student layout does not automatically migrate those templates. Do not use attendance scanning with old templates still stored; clear the old sensor database deliberately and re-enroll using the new mapping, or implement/verify a migration first. The firmware does not delete existing templates automatically.
 ## Included features
 
 **Android (local/offline):** Staff login and one-use invitations, student records, fingerprint number assignment (1–750), persistent schedules for Fajr/Dhuhr/Asr/Maghrib/Isha, linked minute shifts, individual RED MARK allowances, countdown, special events, manual attendance corrections and audit logs, filters and CSV export, monthly summary, on-device SQLite persistence.
