@@ -2,7 +2,7 @@
 
 A real Android app + Python central service + ESP32/R503Pro firmware codebase. This replaces the previous sequence of small demonstration releases. The chosen mosque illustration is included as the Android launcher icon and on the login screen.
 
-**Android package:** `lk.skilltech.prayer`. **Timezone:** Asia/Colombo. **Capacity:** 300 students / two fingerprint slots per student.
+**Android package:** `lk.skilltech.prayer`. **Timezone:** Asia/Colombo. **Capacity:** 750 students / primary fingerprint plus optional secondary fingerprint (1,500 sensor slots).
 
 ## Included features
 
