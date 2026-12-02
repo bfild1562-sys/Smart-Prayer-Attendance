@@ -489,7 +489,7 @@ void handleCsv() {
 void clearLogs() {
   logHead = 0; logCount = 0; nextLogSequence = 0;
   bool removed = false;
-  if (sdOK && lockSD()) { removed = SD.remove("/fingerprint.csv"); unlockSD(); }
+  if (sdOK && lockSD()) { removed = !SD.exists("/fingerprint.csv") || SD.remove("/fingerprint.csv"); unlockSD(); }
   server.send(removed || !sdOK ? 200 : 500,"text/plain",removed ? "Persistent fingerprint log cleared." : "RAM log cleared; SD log could not be removed.");
 }
 
@@ -566,7 +566,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 <div class="smallrow"><span>SD card: <strong id="sdHealth">Checking…</strong></span><span>RTC: <strong id="rtcHealth">Checking…</strong></span></div>
 </section>
 <section class="card">
-<h2>Live recognition log</h2><p class="muted">Most recent entries at the top. Time column is since ESP32 startup (not clock time). Process ms begins after the capture-progress packet. Up to 350 entries are held in RAM; export before restarting or power loss.</p>
+<h2>Live recognition log</h2><p class="muted">Most recent entries at the top. The latest 350 records are restored from the SD-card log after reboot. Process ms begins after the capture-progress packet; uptime is relative to the boot that recorded each event.</p>
 <div class="buttons"><button onclick="downloadCsv()" class="gray">⬇ Export CSV</button><button class="gray" onclick="clearLog()">Clear log</button></div>
 <div class="scroll"><table><thead><tr><th>Uptime</th><th>Result</th><th>Student ID</th><th>Slot</th><th>Score</th><th>Process (ms)</th></tr></thead><tbody id="logBody"><tr id="empty"><td colspan="6">No scans recorded yet.</td></tr></tbody></table></div>
 </section>
@@ -770,6 +770,7 @@ void doEnroll() {
   if (!ready()) return;
   uint16_t student;
   if (!validStudent(student)) return;
+  enrollSecondary = !server.hasArg("secondary") || server.arg("secondary") != "0";
   const uint16_t primary = firstSlot(student);
   const uint16_t secondary = secondSlot(student);
   if (sensorCapacity < 1500 || primary >= sensorCapacity || (enrollSecondary && secondary >= sensorCapacity)) {
@@ -793,7 +794,6 @@ void doEnroll() {
       server.send(503,"text/plain","Cannot verify secondary slot is empty (sensor code 0x" + String(second,HEX) + "). R503Pro empty-slot response must be 0x22."); return;
     }
   }
-  enrollSecondary = !server.hasArg("secondary") || server.arg("secondary") != "0";
   activeStudent = student;
   templatesSaved = 0;
   lastResultKind = 0;
@@ -970,7 +970,7 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
     else if (step == 15) {
       uint16_t expected = firstSlot(activeStudent) + activeTemplate - 1;
       if (id != expected) { failOperation(0xFE,"AutoEnroll (wrong returned storage ID)"); return; }
-      completedInTemplate = 6;
+      completedInTemplate = 0;
       templatesSaved++;
       state = ST_WAIT_LIFT;
       stateStart = millis();
