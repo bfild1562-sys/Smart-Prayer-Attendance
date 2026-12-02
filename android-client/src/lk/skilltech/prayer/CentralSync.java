@@ -21,6 +21,7 @@ final class CentralSync {
     private final Callback callback;
     private volatile String token="", role="", username="", error="";
     private volatile boolean busy=false;
+    private volatile long lastSync=0;
     private volatile JSONObject lastSummary;
     private volatile JSONArray devices = new JSONArray();
     private volatile JSONObject institutionDrive = new JSONObject();
@@ -32,7 +33,7 @@ final class CentralSync {
     }
     JSONObject status() throws JSONException {
         JSONObject j=new JSONObject().put("server",server).put("connected",!token.isEmpty())
-            .put("username",username).put("role",role).put("busy",busy).put("error",error);
+            .put("username",username).put("role",role).put("busy",busy).put("error",error).put("last_sync",lastSync);
         if(lastSummary!=null)j.put("summary",lastSummary);
         j.put("devices",devices);j.put("institution_drive",institutionDrive);
         return j;
@@ -129,7 +130,7 @@ final class CentralSync {
             emit("invite",info);
         });
     }
-    void logout(){token="";role="";username="";lastSummary=null;error="";emit("status","Central session disconnected from this phone.");}
+    void logout(){token="";role="";username="";lastSummary=null;lastSync=0;devices=new JSONArray();institutionDrive=new JSONObject();error="";emit("status","Central session disconnected from this phone.");}
     void refresh(){
         asynchronous("Cloud overview",()->{requireLogin();lastSummary=request(server,"/api/v1/summary",null,token);pull();refreshAdminMetadata();emit("summary",lastSummary);});
     }
@@ -199,6 +200,7 @@ final class CentralSync {
         }else{
             applySnapshot(request(server,"/api/v1/sync/snapshot",null,token));
         }
+        lastSync=System.currentTimeMillis();
         emit("progress","Shared records refreshed.");
     }
     private void applySnapshot(JSONObject snapshot)throws Exception {
@@ -233,8 +235,10 @@ final class CentralSync {
                 ContentValues record=values(data);
                 db.insertWithOnConflict("attendance",null,record,SQLiteDatabase.CONFLICT_IGNORE);
                 // Recent, trusted server updates (manual corrections) supersede older local copies.
-                db.update("attendance",record,"id=? AND recorded_at < ?",
-                   new String[]{data.getString("id"),String.valueOf(data.getLong("recorded_at"))});
+                // The attendance tuple is unique even when phone and scanner generated different IDs.
+                // Keep newer unsynced manual edits; otherwise reconcile to the server row.
+                db.update("attendance",record,"student_id=? AND session_key=? AND session_date=? AND recorded_at <= ?",
+                   new String[]{data.getString("student_id"),data.getString("session_key"),data.getString("session_date"),String.valueOf(data.getLong("recorded_at"))});
             }
             db.setTransactionSuccessful();
         } finally {db.endTransaction();}
@@ -265,7 +269,7 @@ final class CentralSync {
                 {"students","SELECT id,admission,name,group_name,enrolled,active,fingerprint_number FROM students ORDER BY id"},
                 {"schedules","SELECT prayer,opens,deadline,ends,late_minutes,updated_at FROM prayer_schedule ORDER BY prayer"},
                 {"events","SELECT id,title,event_date,opens,deadline,ends,late_minutes,group_name,active,updated_at FROM special_events ORDER BY id"},
-                {"attendance","SELECT id,student_id,session_key,session_date,status,source,changed_by,recorded_at,note FROM attendance ORDER BY id"}
+                {"attendance","SELECT id,student_id,session_key,session_date,status,source,changed_by,recorded_at,note FROM attendance WHERE source='MANUAL' ORDER BY id"}
             };
             int synced=0;
             for(String[] collection:collections){
@@ -275,7 +279,13 @@ final class CentralSync {
                     JSONArray batch=rows(db,collection[1],offset,150);
                     if(batch.length()==0)break;
                     JSONObject payload=new JSONObject().put(label,batch);
-                    request(server,"/api/v1/sync/batch",payload,token);
+                    try {
+                        request(server,"/api/v1/sync/batch",payload,token);
+                    } catch (Exception conflict) {
+                        // Even when an upload conflicts, do not starve the dashboard of cloud scans.
+                        try {lastSummary=request(server,"/api/v1/summary",null,token);pull();refreshAdminMetadata();emit("summary",lastSummary);}catch(Exception ignored){}
+                        throw conflict;
+                    }
                     synced+=batch.length();
                     emit("progress",new JSONObject().put("message",synced+" local rows checked against central database"));
                 }

@@ -79,10 +79,10 @@ def accept_scans(db,device,events):
             if not isinstance(x,dict):raise ValueError('Invalid scan event')
             ident=x.get('event_id');slot=x.get('slot');stamp=x.get('at_ms');score=x.get('confidence',0)
             if not isinstance(ident,str) or not 8<=len(ident)<=96:raise ValueError('Missing event ID')
-            if not isinstance(slot,int) or not 1<=slot<=1500:raise ValueError('Invalid fingerprint slot')
-            if not isinstance(stamp,int) or stamp<1_600_000_000_000 or stamp>int(time.time()*1000)+300_000:
+            if type(slot) is not int or not 1<=slot<=600:raise ValueError('Invalid fingerprint slot')
+            if type(stamp) is not int or stamp<1_600_000_000_000 or stamp>int(time.time()*1000)+300_000:
                 raise ValueError('Invalid device timestamp; check RTC/timezone')
-            if not isinstance(score,int) or score<0 or score>65535:raise ValueError('Invalid confidence')
+            if type(score) is not int or score<0 or score>65535:raise ValueError('Invalid confidence')
             old=db.execute('SELECT status,student_id FROM device_scans WHERE event_id=?',(ident,)).fetchone()
             if old:
                 replies.append({'event_id':ident,'status':old['status'],'student_id':old['student_id'],'duplicate':True});continue
