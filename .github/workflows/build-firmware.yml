@@ -1,0 +1,94 @@
+name: Build Smart Prayer ESP32 Firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - repair/**
+    paths:
+      - "esp32-firmware/**"
+      - ".github/workflows/build-firmware.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "esp32-firmware/**"
+      - ".github/workflows/build-firmware.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Test attendance server and fingerprint slot mapping
+        run: |
+          python3 -m pip install -r cloud-server/requirements.txt
+          python3 -m unittest discover -s cloud-server/tests -p 'test_device.py'
+
+      - name: Set up Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Configure ESP32 board package
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+
+      - name: Install firmware libraries
+        run: |
+          arduino-cli lib install "Adafruit Fingerprint Sensor Library"
+          arduino-cli lib install "Adafruit GFX Library"
+          arduino-cli lib install "Adafruit ST7735 and ST7789 Library"
+          arduino-cli lib install "RTClib"
+          arduino-cli lib install "ArduinoJson@6.21.5"
+
+      - name: Inject private local-device credentials
+        id: credentials
+        env:
+          SPA_AP_PASSWORD: ${{ secrets.SPA_AP_PASSWORD }}
+          SPA_ADMIN_KEY: ${{ secrets.SPA_ADMIN_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, sys
+          path = pathlib.Path("esp32-firmware/SmartPrayerESP32/config.h")
+          source = path.read_text()
+          password = os.environ.get("SPA_AP_PASSWORD", "")
+          admin = os.environ.get("SPA_ADMIN_KEY", "")
+          has_secret = len(password) >= 12
+          if not has_secret:
+              print("::notice::SPA_AP_PASSWORD is not configured. Compile-only placeholder will be used; no flashable artifact will be uploaded.")
+              password = "CompileOnly-NotForUse-26"
+          if admin and len(admin) < 12:
+              sys.exit("SPA_ADMIN_KEY must be at least 12 characters when supplied.")
+          def replace(name, value):
+              global source
+              pattern = rf'(#define {name} )".*"'
+              source, count = re.subn(pattern, lambda m: m.group(1) + json.dumps(value), source, count=1)
+              if count != 1:
+                  sys.exit("Could not inject " + name)
+          replace("SPA_AP_PASSWORD", password)
+          if admin:
+              replace("SPA_ADMIN_KEY", admin)
+          path.write_text(source)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("has_secret=" + ("true" if has_secret else "false") + "\n")
+          PY
+
+      - name: Compile for ESP32 Dev Module
+        run: |
+          arduino-cli compile --fqbn esp32:esp32:esp32 \
+            --warnings all \
+            --output-dir build/esp32 \
+            esp32-firmware/SmartPrayerESP32
+
+      - name: Upload firmware binary
+        if: steps.credentials.outputs.has_secret == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartPrayer-ESP32-Firmware
+          path: build/esp32/*.bin
+          if-no-files-found: error

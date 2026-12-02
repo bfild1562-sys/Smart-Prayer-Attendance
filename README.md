@@ -2,26 +2,29 @@
 
 A real Android app + Python central service + ESP32/R503Pro firmware codebase. This replaces the previous sequence of small demonstration releases. The chosen mosque illustration is included as the Android launcher icon and on the login screen.
 
-**Android package:** `lk.skilltech.prayer`. **Timezone:** Asia/Colombo. **Capacity:** 300 students / two fingerprint slots per student.
+**Android package:** `lk.skilltech.prayer`. **Timezone:** Asia/Colombo. **Capacity:** 750 students / one primary slot plus an optional secondary slot per student.
 
+**Important fingerprint migration warning:** Existing R503Pro templates from the previous firmware use the old two-consecutive-slot layout. The new 750-student layout does not automatically migrate those templates. Do not use attendance scanning with old templates still stored; the firmware will block scanning and registration and show a warning in the device console at `http://192.168.4.1`. Use its explicit **Clear old fingerprint database** action only if you accept deleting every stored template, then re-enroll using the new mapping. No templates are deleted automatically.
 ## Included features
 
-**Android (local/offline):** Staff login and one-use invitations, student records, fingerprint number assignment (1–300), persistent schedules for Fajr/Dhuhr/Asr/Maghrib/Isha, linked minute shifts, individual RED MARK allowances, countdown, special events, manual attendance corrections and audit logs, filters and CSV export, monthly summary, on-device SQLite persistence.
+**Android (local/offline):** Staff login and one-use invitations, student records, fingerprint number assignment (1–750), persistent schedules for Fajr/Dhuhr/Asr/Maghrib/Isha, linked minute shifts, individual RED MARK allowances, countdown, special events, manual attendance corrections and audit logs, filters and CSV export, monthly summary, on-device SQLite persistence.
 
 **Central server (when deployed):** Shared staff accounts/invitations, authenticated attendance sync, cloud roster/configuration, conflict checking and idempotent event ingestion from an ESP32, device credentials, scan journal, prayer deadline enforcement, admin-controlled Google Drive authorization and AES-encrypted daily backups. No per-staff Gmail connection. Sync is triggered on phone edits and periodically while the app is open and logged in to central service.
 
-**ESP32 source:** R503Pro native AutoEnroll 6+6 and AutoIdentify (adapted from the NodeMCU prototype), local device setup page, RGB LED, passive buzzer, ILI9341 TFT, DS3231 UTC clock, 8GB SD journal, cached configuration and Wi-Fi/TLS background upload. Sensor model protocol and electrical pinout must still be checked on physical hardware. The ESP32 programming libraries and firmware have **not been hardware-compiled** in this environment.
+**ESP32 source:** R503Pro native AutoEnroll (six captures per finger) and AutoIdentify across all 1500 slots, local AP dashboard, optional different-finger secondary template, passive buzzer, 1.8-inch ST7735 TFT, DS3231 clock, SD attendance queue and persistent fingerprint CSV logs. The Android app can sync students and prayer schedules directly to the ESP32 over its local access point. Central HTTPS upload remains optional. Physical R503Pro, TFT, RTC and SD acceptance testing is still required.
 
 ## Important limitations (not a UI demo, but not a finished deployment)
 
 - A centralized system requires a deployed HTTPS server and Google Cloud **Web OAuth** client. The previously created Android OAuth client is not sufficient for server-side backup authorization.
-- The Android source is complete for building, but **no APK was compiled in this environment** (Android SDK unavailable). Your existing GitHub workflow can create the debug APK from the source.
-- Device firmware must be compiled and validated on the real ESP32, SD/TFT and R503Pro before school use. It is intentionally separate from the Android app.
+- The Android APK now builds through GitHub Actions with the permanent signing identity. The local-device connection is implemented in the repair branch; verify it against the physical ESP32 access point before production.
+- Firmware compilation is covered by the new GitHub Actions workflow. The flashable artifact requires the private Actions secret `SPA_AP_PASSWORD` (12+ characters); without it CI performs compile-only validation and withholds the binary. Physical ESP32, SD/TFT and R503Pro tests are still mandatory.
 - Fingerprint template export/restore to SD/Drive is **not yet implemented**. The R503Pro keeps its enrolled templates internally. Backups presently cover attendance and configuration, not biometric templates.
 - The Android app has an existing on-device staff login in addition to the central staff login. For production across multiple staff phones, require central sign-in and harden enrollment/role provisioning before live use.
 - Synchronization currently reads a recent server snapshot (last 500 attendance records), rather than fully paginating several months to every phone. The central server and SD journal hold the longer history.
 - Scheduled Google Drive backup runs on the server's hourly maintenance cycle once an admin authorizes Drive. It does not require each staff member to upload anything.
 - Android signing for production should use one stable release key rather than a rotating debug key.
+
+**Local-only reporting limitation:** The ESP32 writes attendance events to its SD queue and exposes persistent fingerprint diagnostic logs in its device console. The Android dashboard currently reads ESP32 health and syncs roster/schedules to the device, but it does not yet import the ESP32 SD attendance queue back into Android SQLite reports. That two-way local attendance pull is a separate remaining integration task; do not assume the phone's attendance totals include scans made while offline.
 
 ## Repository structure
 
@@ -34,13 +37,18 @@ esp32-firmware/SmartPrayerESP32/      ESP32 Arduino sketch + configuration
 
 ## Recommended one-time setup
 
-1. **Update GitHub with this complete ZIP**, keeping the directories at the repository root. Don't mix snippets from old versions. Run `Build Smart Prayer Android APK`. Install the resulting APK **over** your existing app; do not uninstall first because it holds local SQLite data.
-2. Deploy the `cloud-server` using a real HTTPS domain and persistent disk. See `DEPLOY_CENTRAL.md`. Create an administrator on the server; local phone login is not the central account.
-3. In the app **Cloud** tab, enter the HTTPS server URL, then sign in using the central staff account. Changes synchronize while the app is open; the server stores the central records.
-4. As central admin, create an **ESP32 device key** on the Cloud tab. Configure the ESP32 sketch with that key, your Wi-Fi settings and the server TLS root certificate. Keep credentials out of GitHub.
-5. Assign a numeric fingerprint number (1–300) to each student. Student N owns R503Pro template slots `2N-1` and `2N`. The device local enrollment page can perform two native six-scan enrollments.
-6. Configure prayer start, normal deadline, end and late allowance. Device uses its SD-cached settings when offline. When Wi-Fi returns, the SD queue synchronizes in batches to the server.
-7. The central admin connects institutional Google Drive once using the Web OAuth flow on the Cloud page (after configuring OAuth on the server).
+### Local-only setup (no Railway or central server required)
+
+1. In GitHub repository **Settings → Secrets and variables → Actions**, create `SPA_AP_PASSWORD` with the private Wi-Fi password for the ESP32 access point (at least 12 characters). Do not put the password in source code.
+2. Run **Build Smart Prayer ESP32 Firmware**. With the secret configured, the workflow uploads a flashable `.bin` artifact. Without it, the workflow only compiles with a temporary build-only value and does not upload a firmware binary.
+3. Flash the ESP32 firmware. The access point is named `SmartPrayer-Device`. Connect the Android phone to that Wi-Fi network.
+4. Install the Android APK over the existing app (do not uninstall; local SQLite records are stored on the phone). Sign in as the local administrator, open the dashboard, enter the device password and press **Sync students & schedules to ESP32**.
+5. Assign fingerprint numbers 1–750 to students. Primary sensor IDs are 0–749 internally (displayed as slots 1–750); optional secondary IDs are 750–1499 internally (displayed as slots 751–1500) and must be a different finger. Each enabled template uses six native R503Pro captures.
+6. Configure prayer times, deadlines, late allowances and special events in the app, then sync again after changes. The ESP32 stores the configuration and attendance queue on SD. Fingerprint diagnostic history is saved separately as `/fingerprint.csv`.
+
+### Optional central-server setup
+
+Deploy `cloud-server` using a real HTTPS domain and persistent disk. See `DEPLOY_CENTRAL.md`. Central sign-in, cross-phone synchronization, device HTTPS upload and institutional Google Drive backups are optional and are not required for the local-only workflow.
 
 Detailed deployment: `DEPLOY_CENTRAL.md`. Device details: `esp32-firmware/SmartPrayerESP32/README.md`.
 
