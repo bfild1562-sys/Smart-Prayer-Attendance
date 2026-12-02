@@ -115,7 +115,7 @@ static String queueFile="/queue.jsonl";
 String recordAttendance(uint16_t slot,uint16_t confidence){
   if(!rtcOK||rtc.lostPower())return "RTC NOT SET";
   uint32_t utc=rtc.now().unixtime();if(utc<1760000000UL)return "INVALID RTC";
-  String phase=findWindow(utc,(slot+1)/2);if(phase!="PRESENT"&&phase!="RED_MARK")return phase;
+  String phase=findWindow(utc,studentFromSlot(slot));if(phase!="PRESENT"&&phase!="RED_MARK")return phase;
   if(!sdOK)return "SD ERROR";
   StaticJsonDocument<300> doc;
   doc["event_id"]=String(SPA_DEVICE_ID)+"-"+String(utc)+"-"+String(slot)+"-"+String(++nextSeq);
@@ -128,7 +128,7 @@ String recordAttendance(uint16_t slot,uint16_t confidence){
   line += '\n';
   size_t n=file.print(line);file.flush();file.close();unlockSD();
   if(n!=line.length())return "SD WRITE INCOMPLETE";
-  lastMark=matchStudentName((slot+1)/2)+" "+phase;
+  lastMark=matchStudentName(studentFromSlot(slot))+" "+phase;
   return phase;
 }
 static void drawHeader(){
@@ -772,7 +772,7 @@ void doEnroll() {
   if (!validStudent(student)) return;
   const uint16_t primary = firstSlot(student);
   const uint16_t secondary = secondSlot(student);
-  if (sensorCapacity == 0 || primary >= sensorCapacity || (enrollSecondary && secondary >= sensorCapacity)) {
+  if (sensorCapacity < 1500 || primary >= sensorCapacity || (enrollSecondary && secondary >= sensorCapacity)) {
     server.send(400,"text/plain","Sensor capacity unavailable or student slots out of range."); return;
   }
   // R503Pro confirmation 0x22 means EMPTY. 0x0C means a template read/validity
