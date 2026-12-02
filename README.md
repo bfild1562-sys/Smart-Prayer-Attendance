@@ -24,6 +24,8 @@ A real Android app + Python central service + ESP32/R503Pro firmware codebase. T
 - Scheduled Google Drive backup runs on the server's hourly maintenance cycle once an admin authorizes Drive. It does not require each staff member to upload anything.
 - Android signing for production should use one stable release key rather than a rotating debug key.
 
+**Local-only reporting limitation:** The ESP32 writes attendance events to its SD queue and exposes persistent fingerprint diagnostic logs in its device console. The Android dashboard currently reads ESP32 health and syncs roster/schedules to the device, but it does not yet import the ESP32 SD attendance queue back into Android SQLite reports. That two-way local attendance pull is a separate remaining integration task; do not assume the phone's attendance totals include scans made while offline.
+
 ## Repository structure
 
 ```
