@@ -157,6 +157,39 @@ void updateDeviceUI(){
  tft.setCursor(92,108);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
  unlockSD();
 }
+static void checkFingerprintLayout() {
+  if (sdOK && lockSD()) {
+    bool marker = SD.exists("/slot-layout-v2");
+    unlockSD();
+    if (marker) { legacyTemplatesDetected = false; return; }
+    if (storedCount == 0) {
+      if (lockSD()) {
+        File f = SD.open("/slot-layout-v2", FILE_WRITE);
+        if (f) { f.print("2"); f.flush(); f.close(); }
+        unlockSD();
+      }
+      legacyTemplatesDetected = false;
+      return;
+    }
+  }
+  legacyTemplatesDetected = storedCount > 0;
+}
+
+static void clearLegacyFingerprintDatabase() {
+  if (!sensorOK) { server.send(503,"text/plain","R503Pro sensor is not connected."); return; }
+  if (!sdOK) { server.send(503,"text/plain","SD card is required to record the new slot-layout version."); return; }
+  uint8_t code = finger.emptyDatabase();
+  if (code != FINGERPRINT_OK) { server.send(503,"text/plain","R503Pro database clear failed. Sensor code 0x" + String(code,HEX)); return; }
+  recount();
+  if (!lockSD()) { server.send(503,"text/plain","SD card busy after database clear."); return; }
+  File marker = SD.open("/slot-layout-v2", FILE_WRITE);
+  if (marker) { marker.print("2"); marker.flush(); marker.close(); }
+  unlockSD();
+  if (!marker) { server.send(500,"text/plain","Fingerprints were cleared but slot-layout marker could not be saved."); return; }
+  legacyTemplatesDetected = false;
+  server.send(200,"text/plain","Old fingerprint database cleared. New 750-student layout is ready; re-enroll students.");
+}
+
 static void restoreLogSequence() {
   if (!sdOK || !lockSD()) return;
   File f = SD.open("/fingerprint.csv", FILE_READ);
@@ -184,6 +217,7 @@ void initHardware(){
   sdOK=SD.begin(PIN_SD_CS,SPI,4000000);
   Wire.begin(21,22);rtcOK=rtc.begin();
   if(sdOK){loadConfig();restoreLogSequence();}
+  checkFingerprintLayout();
   if(rtcOK && rtc.lostPower())Serial.println("RTC battery/time lost. Connect Wi-Fi to sync NTP.");
 }
 static void syncRtcNTP(){
@@ -400,6 +434,7 @@ uint16_t storedCount = 0;
 uint16_t activeStudent = 1;
 uint8_t activeTemplate = 1;   // 1 or 2
 bool activeSecondaryEnabled = false;
+bool legacyTemplatesDetected = false;
 uint8_t completedInTemplate = 0; // 0..6, counted from sensor step replies
 uint8_t templatesSaved = 0;
 int matchedSlot = -1;
@@ -606,6 +641,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 <div class="stat"><span>Sensor</span><strong id="connection">Checking</strong></div>
 <div class="stat"><span>Stored templates</span><strong id="stored">–</strong></div>
 <div class="stat"><span>Capacity</span><strong id="capacity">–</strong></div>\n<div class="stat"><span>SD card</span><strong id="sdstatus">–</strong></div>\n<div class="stat"><span>RTC clock</span><strong id="rtcstatus">–</strong></div>
+<div id="legacyWarning" class="notice" hidden>Old fingerprint templates from the previous slot layout were detected. Scanning, registration and deletion are blocked to prevent incorrect student matches. Clearing is permanent and requires re-enrolling all students. <button type="button" onclick="clearLegacyDatabase()">Clear old fingerprint database</button></div>
 </div></section>
 <section class="card" id="rapid-card">
 <h2>⚡ Rapid recognition test</h2>
@@ -658,6 +694,7 @@ async function refresh(){
   const r=await fetch('/status',{cache:'no-store'}),s=await r.json();
   $('connection').textContent=s.connected?'Connected':'Offline';$('stored').textContent=s.stored;$('capacity').textContent=s.capacity||'–';$('sdstatus').textContent=s.sd_ready?'Ready':'Error';$('rtcstatus').textContent=s.rtc_ready?'Ready':'Error';
   const st=$('status');st.textContent=s.message;st.className=s.style;
+  $('legacyWarning').hidden=!s.legacy_layout;
   $('templateProgress').textContent=s.template===2?'Secondary finger':'Primary finger';const target=s.target||6;$('scanProgress').textContent=s.completed+' / '+target+' captures';$('bar').style.width=(s.completed/target*100)+'%';
   $('rMatch').textContent=s.rapid_matches;$('rFail').textContent=s.rapid_failures;$('rTotal').textContent=s.rapid_matches+s.rapid_failures;
   $('rapidTag').textContent=s.rapid?'SCANNING ACTIVE':'INACTIVE';
@@ -673,6 +710,7 @@ async function refresh(){
   $('rapidStop').disabled=!s.rapid;
  }catch(e){$('status').textContent='Disconnected from ESP32. Check Wi-Fi connection.'}
 }
+async function clearLegacyDatabase(){if(!confirm('This permanently deletes every fingerprint stored in the R503Pro sensor. Continue only if you are ready to re-enroll all students.'))return;try{const r=await fetch('/legacy/clear',{method:'POST',headers:adminHeaders()});const message=await r.text();if(!r.ok)alert(message);else alert(message);}catch(e){alert('Could not contact ESP32')}await refresh();}
 async function action(name){
  const id=$('student').value;
  if(name==='enroll'&&!confirm('Enroll student '+id+' using '+($('secondary').checked?'12 captures (two different fingers)':'6 captures (primary finger only)')+'? Selected slots must be empty.'))return;
@@ -817,6 +855,7 @@ void sendStatus() {
   json += ",\"completed\":" + String(done);
   json += ",\"target\":" + String(target);
   json += ",\"secondary_enabled\":" + String(activeSecondaryEnabled ? "true" : "false");
+  json += ",\"legacy_layout\":" + String(legacyTemplatesDetected ? "true" : "false");
   json += ",\"matched_slot\":" + String(matchedSlot);
   json += ",\"matched_student\":" + String(matchedStudent);
   json += ",\"confidence\":" + String(matchConfidence);
@@ -848,6 +887,7 @@ void startNativeEnroll(uint8_t templateNumber) {
 }
 
 void doEnroll() {
+  if (legacyTemplatesDetected) { server.send(409,"text/plain","Old fingerprint templates detected. Use the explicit Clear old database action before using the 750-student slot layout."); return; }
   if (!ready()) return;
   uint16_t student;
   if (!validStudent(student)) return;
@@ -918,6 +958,7 @@ void waitForNextFinger(const String &message, const String &style) {
 }
 
 void doScan() {
+  if (legacyTemplatesDetected) { server.send(409,"text/plain","Old fingerprint templates detected. Use the explicit Clear old database action before using the 750-student slot layout."); return; }
   if (!ready()) return;
   if (storedCount == 0) { server.send(409,"text/plain","No templates stored yet."); return; }
   rapidMode = false;
@@ -930,6 +971,7 @@ void doScan() {
 }
 
 void doRapidStart() {
+  if (legacyTemplatesDetected) { server.send(409,"text/plain","Old fingerprint templates detected. Use the explicit Clear old database action before using the 750-student slot layout."); return; }
   if (!ready()) return;
   if (storedCount == 0) { server.send(409,"text/plain","Enroll at least one fingerprint first."); return; }
   rapidMode = true;
@@ -959,6 +1001,7 @@ void doRapidStop() {
 }
 
 void doDelete() {
+  if (legacyTemplatesDetected) { server.send(409,"text/plain","Old fingerprint templates detected. Use the explicit Clear old database action before using the 750-student slot layout."); return; }
   if (!ready()) return;
   uint16_t student;
   if (!validStudent(student)) return;
@@ -1269,6 +1312,7 @@ void setup() {
   server.on("/",HTTP_GET,[](){server.send_P(200,"text/html",PAGE);});
   server.on("/status",HTTP_GET,sendStatus);
   server.on("/config",HTTP_POST,[](){if(adminAllowed())handleConfigUpload();});
+  server.on("/legacy/clear",HTTP_POST,[](){if(adminAllowed())clearLegacyFingerprintDatabase();});
   server.on("/enroll",HTTP_POST,[](){if(adminAllowed())doEnroll();});
   server.on("/scan",HTTP_POST,[](){if(adminAllowed())doScan();});
   server.on("/rapid/start",HTTP_POST,[](){if(adminAllowed())doRapidStart();});
