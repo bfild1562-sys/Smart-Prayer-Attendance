@@ -531,7 +531,7 @@ footer{text-align:center;color:#61758a;font-size:11px;margin:19px}
 </style>
 </head>
 <body><main>
-<header><h1>Fingerprint Attendance Console</h1><p>R503Pro · ESP32 · 300 Students · AutoEnroll 6+6 · AutoIdentify</p></header>
+<header><h1>Fingerprint Attendance Console</h1><p>R503Pro · ESP32 · 750 Students · Optional Secondary Finger · AutoIdentify</p></header>
 <section class="card"><div class="stats">
 <div class="stat"><span>Sensor</span><strong id="connection">Checking</strong></div>
 <div class="stat"><span>Stored templates</span><strong id="stored">–</strong></div>
