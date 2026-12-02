@@ -132,7 +132,7 @@ String recordAttendance(uint16_t slot,uint16_t confidence){
   return phase;
 }
 static void drawHeader(){
- tft.fillScreen(ST77XX_NAVY);tft.setTextColor(ST77XX_WHITE,ST77XX_NAVY);
+ tft.fillScreen(0x000F);tft.setTextColor(ST77XX_WHITE,0x000F);
  tft.setTextSize(1);tft.setCursor(5,7);tft.print("SMART PRAYER");
  tft.drawFastHLine(5,21,150,ST77XX_CYAN);
 }
@@ -146,9 +146,9 @@ void updateDeviceUI(){
  tft.setCursor(8,32);tft.setTextSize(2);tft.print(str);
  String phase=findWindow(unixTime);
  tft.setTextSize(1);tft.setCursor(5,65);
- tft.setTextColor(phase=="PRESENT"?ST77XX_GREEN:phase=="RED_MARK"?ST77XX_RED:ST77XX_YELLOW,ST77XX_NAVY);
+ tft.setTextColor(phase=="PRESENT"?ST77XX_GREEN:phase=="RED_MARK"?ST77XX_RED:ST77XX_YELLOW,0x000F);
  tft.print(phase.substring(0,24));
- tft.setTextColor(ST77XX_WHITE,ST77XX_NAVY);tft.setTextSize(1);
+ tft.setTextColor(ST77XX_WHITE,0x000F);tft.setTextSize(1);
  tft.setCursor(5,88);tft.print(lastMark.substring(0,45));
  tft.setCursor(5,111);tft.print(sdOK?"SD READY":"SD ERROR");
  tft.setCursor(85,111);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
