@@ -944,7 +944,7 @@ void onAutoAck(uint8_t code, uint8_t step, uint16_t id, uint16_t score) {
     } else if (step == 13) say("Checking duplicate fingerprint...");
     else if (step == 14) say("Combining six captures into one template...");
     else if (step == 15) {
-      uint16_t expected = firstSlot(activeStudent) + activeTemplate - 1;
+      uint16_t expected = slotForTemplate(activeStudent, activeTemplate);
       if (id != expected) { failOperation(0xFE,"AutoEnroll (wrong returned storage ID)"); return; }
       completedInTemplate = 6;
       templatesSaved++;
