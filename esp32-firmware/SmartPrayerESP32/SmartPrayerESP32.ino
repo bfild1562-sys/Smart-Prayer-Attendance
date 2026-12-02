@@ -40,7 +40,7 @@
 #include <RTClib.h>
 #include <ArduinoJson.h>
 #include <Adafruit_GFX.h>
-#include <Adafruit_ILI9341.h>
+#include <Adafruit_ST7735.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <time.h>
@@ -55,7 +55,7 @@
 #define PIN_SD_CS 13
 #define PIN_TFT_BL 32
 RTC_DS3231 rtc;
-Adafruit_ILI9341 tft(PIN_TFT_CS,PIN_TFT_DC,PIN_TFT_RST);
+Adafruit_ST7735 tft(PIN_TFT_CS,PIN_TFT_DC,PIN_TFT_RST);
 SemaphoreHandle_t sdMutex;
 bool sdOK=false,rtcOK=false;
 String lastMark="READY";
@@ -131,26 +131,26 @@ String recordAttendance(uint16_t slot,uint16_t confidence){
   return phase;
 }
 static void drawHeader(){
- tft.fillScreen(ILI9341_NAVY);tft.setTextColor(ILI9341_WHITE,ILI9341_NAVY);
- tft.setTextSize(2);tft.setCursor(14,14);tft.print("SMART PRAYER");
- tft.drawFastHLine(14,40,290,ILI9341_CYAN);
+ tft.fillScreen(ST77XX_NAVY);tft.setTextColor(ST77XX_WHITE,ST77XX_NAVY);
+ tft.setTextSize(1);tft.setCursor(6,6);tft.print("SMART PRAYER");
+ tft.drawFastHLine(6,22,148,ST77XX_CYAN);
 }
 void updateDeviceUI(){
  if(millis()-lastDisplay<1000)return;lastDisplay=millis();
  if(!lockSD())return;
  drawHeader();tft.setTextSize(2);
- if(!rtcOK){tft.setTextColor(ILI9341_RED);tft.setCursor(12,65);tft.print("RTC unavailable");unlockSD();return;}
+ if(!rtcOK){tft.setTextColor(ST77XX_RED);tft.setCursor(6,38);tft.print("RTC unavailable");unlockSD();return;}
  uint32_t unixTime=rtc.now().unixtime();DateTime local(unixTime+19800);
  char str[24];snprintf(str,sizeof(str),"%02d:%02d:%02d",local.hour(),local.minute(),local.second());
- tft.setCursor(70,52);tft.setTextSize(3);tft.print(str);
+ tft.setCursor(8,34);tft.setTextSize(2);tft.print(str);
  String phase=findWindow(unixTime);
- tft.setTextSize(2);tft.setCursor(14,110);
- tft.setTextColor(phase=="PRESENT"?ILI9341_GREEN:phase=="RED_MARK"?ILI9341_RED:ILI9341_YELLOW,ILI9341_NAVY);
+ tft.setTextSize(1);tft.setCursor(6,62);
+ tft.setTextColor(phase=="PRESENT"?ST77XX_GREEN:phase=="RED_MARK"?ST77XX_RED:ST77XX_YELLOW,ST77XX_NAVY);
  tft.print(phase.substring(0,24));
- tft.setTextColor(ILI9341_WHITE,ILI9341_NAVY);tft.setTextSize(1);
- tft.setCursor(12,152);tft.print(lastMark.substring(0,45));
- tft.setCursor(12,191);tft.print(sdOK?"SD READY":"SD ERROR");
- tft.setCursor(160,191);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
+ tft.setTextColor(ST77XX_WHITE,ST77XX_NAVY);tft.setTextSize(1);
+ tft.setCursor(6,82);tft.print(lastMark.substring(0,24));
+ tft.setCursor(6,108);tft.print(sdOK?"SD READY":"SD ERROR");
+ tft.setCursor(92,108);tft.print(WiFi.status()==WL_CONNECTED?"ONLINE":"OFFLINE");
  unlockSD();
 }
 void initHardware(){
@@ -160,7 +160,7 @@ void initHardware(){
   pinMode(PIN_TFT_CS,OUTPUT);digitalWrite(PIN_TFT_CS,HIGH);
   pinMode(PIN_SD_CS,OUTPUT);digitalWrite(PIN_SD_CS,HIGH);
   pinMode(PIN_TFT_BL,OUTPUT);digitalWrite(PIN_TFT_BL,HIGH);
-  tft.begin();tft.setRotation(1);digitalWrite(PIN_TFT_CS,HIGH);drawHeader();
+  tft.initR(INITR_BLACKTAB);tft.setRotation(1);digitalWrite(PIN_TFT_CS,HIGH);drawHeader();
   sdOK=SD.begin(PIN_SD_CS,SPI,4000000);
   Wire.begin(21,22);rtcOK=rtc.begin();
   if(sdOK)loadConfig();
@@ -413,7 +413,7 @@ void appendLog(uint8_t kind, uint16_t student, uint16_t slot,
       if (logFile.size() == 0) logFile.println("sequence,utc_epoch,uptime_ms,result,student_id,template_slot,confidence,processing_ms");
       const char *label = kind==1 ? "MATCH" : kind==2 ? "UNKNOWN" : kind==3 ? "ENROLLED" : "ERROR";
       uint32_t utc = (rtcOK && !rtc.lostPower()) ? rtc.now().unixtime() : 0;
-      logFile.printf("%lu,%lu,%lu,%s,%u,%u,%u,%u\\n",
+      logFile.printf("%lu,%lu,%lu,%s,%u,%u,%u,%u\n",
         (unsigned long)e.sequence,(unsigned long)utc,(unsigned long)e.uptimeMs,
         label,(unsigned)e.student,(unsigned)e.slot,(unsigned)e.score,(unsigned)e.durationMs);
       logFile.flush(); logFile.close();
