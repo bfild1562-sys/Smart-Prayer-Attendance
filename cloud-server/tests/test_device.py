@@ -34,4 +34,14 @@ class DeviceIntake(unittest.TestCase):
         d=device_api.device_auth(self.db,self.key)
         self.assertEqual(device_api.accept_scans(self.db,d,[self.event('id-closed-4444',42)])['events'][0]['status'],'NO_OPEN_SESSION')
         self.assertEqual(device_api.accept_scans(self.db,d,[self.event('id-unmapped-5555',20,slot=9)])['events'][0]['status'],'UNMAPPED_FINGERPRINT')
+    def test_750_student_primary_and_secondary_slot_mapping(self):
+        dev=device_api.device_auth(self.db,self.key)
+        one=device_api.accept_scans(self.db,dev,[self.event('id-secondary-751',20,slot=751)])
+        self.assertEqual(one['events'][0]['student_id'],'s1')
+        self.db.execute("INSERT INTO students(id,admission,name,group_name,enrolled,active,fingerprint_number) VALUES('s750','A750','Student 750','A','2026-11-01',1,750)")
+        primary=device_api.accept_scans(self.db,dev,[self.event('id-primary-750',20,slot=750)])
+        secondary=device_api.accept_scans(self.db,dev,[self.event('id-secondary-1500',20,slot=1500)])
+        self.assertEqual(primary['events'][0]['student_id'],'s750')
+        self.assertEqual(secondary['events'][0]['student_id'],'s750')
+
 if __name__=='__main__':unittest.main()
