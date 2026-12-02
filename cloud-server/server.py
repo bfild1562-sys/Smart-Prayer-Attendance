@@ -140,7 +140,7 @@ def normalize_student(x):
     return dict(id=text(x.get('id'),'student id',80),admission=text(x.get('admission'),'admission',60),
        name=text(x.get('name'),'student name',120),group_name=text(x.get('group_name',''),'group',80,True),
        enrolled=date(x.get('enrolled')),active=int(x.get('active',True) in (True,1,'1')),
-       fingerprint_number=(num(x['fingerprint_number'],'fingerprint_number',1,300) if x.get('fingerprint_number') not in ('',None) else None))
+       fingerprint_number=(num(x['fingerprint_number'],'fingerprint_number',1,750) if x.get('fingerprint_number') not in ('',None) else None))
 
 def normalize_schedule(x):
     prayer=x.get('prayer')
