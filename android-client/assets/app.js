@@ -70,7 +70,7 @@ let studentQuery='',studentGroup='';
 function students(){
  refreshData();layout('students','Add, search and manage student records stored on this phone.',
  `<div class="buttons" style="margin-bottom:15px">${auth.admin?button('+ Add student','student-add'):''}${button('Import CSV','import',{style:'secondary'})}${button('Export CSV','export',{style:'secondary'})}</div>`+
- `<div class="card"><div class="form-grid">${field('Search name or admission','student_search',studentQuery,'search','placeholder="Search 300 students"')}${selectField('Class / group','student_group',[{value:'',label:'All groups'},...[...new Set(people.map(p=>p.group_name))].sort().map(g=>({value:g,label:g}))],studentGroup)}</div><div id="student-list"></div></div>`);
+ `<div class="card"><div class="form-grid">${field('Search name or admission','student_search',studentQuery,'search','placeholder="Search up to 750 students"')}${selectField('Class / group','student_group',[{value:'',label:'All groups'},...[...new Set(people.map(p=>p.group_name))].sort().map(g=>({value:g,label:g}))],studentGroup)}</div><div id="student-list"></div></div>`);
  document.querySelector('[name=student_search]').oninput=e=>{studentQuery=e.target.value;drawStudents();};document.querySelector('[name=student_group]').onchange=e=>{studentGroup=e.target.value;drawStudents();};drawStudents();
 }
 function drawStudents(){let box=document.querySelector('#student-list');if(!box)return;let q=studentQuery.trim().toLowerCase(),rows=people.filter(p=>(!studentGroup||p.group_name===studentGroup)&&(!q||[p.name,p.admission,p.group_name].some(v=>v.toLowerCase().includes(q))));
