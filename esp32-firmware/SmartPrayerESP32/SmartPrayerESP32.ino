@@ -484,19 +484,18 @@ void appendLog(uint8_t kind, uint16_t student, uint16_t slot,
 // Only time since boot is available: no RTC is connected yet.
 void handleLogs() {
   uint32_t after = server.hasArg("after") ? (uint32_t)server.arg("after").toInt() : 0;
-  String result = "{\\"items\\":[";
+  String result = "{\"items\":[";
   uint8_t sent = 0;
   bool first = true, more = false;
 
-  // Read the durable SD journal so the dashboard still shows history after reboot.
+  // Read only the recent SD journal tail; the CSV archive survives reboots.
   if (sdOK && lockSD()) {
     File f = SD.open("/fingerprint.csv", FILE_READ);
     if (f) {
-      // Bound each dashboard poll to the recent log tail instead of rescanning the entire archive.
       size_t logSize = f.size();
-      if (logSize > 50000) { f.seek(logSize - 50000); f.readStringUntil(10); }
+      if (logSize > 50000) { f.seek(logSize - 50000); f.readStringUntil('\n'); }
       while (f.available()) {
-        String row = f.readStringUntil('\\n');
+        String row = f.readStringUntil('\n');
         row.trim();
         if (!row.length() || row.startsWith("sequence,")) continue;
         String fields[8];
@@ -516,7 +515,9 @@ void handleLogs() {
                        fields[3] == "ENROLLED" ? 3 : 4;
         if (!first) result += ',';
         first = false;
-        result += '[' + String(seq) + ',' + String(fields[1].toInt() ? fields[1].toInt() : fields[2].toInt()) + ',' + String(kind) + ',' +
+        uint32_t utc = (uint32_t)fields[1].toInt();
+        uint32_t displayTime = utc ? utc * 1000UL : (uint32_t)fields[2].toInt();
+        result += '[' + String(seq) + ',' + String(displayTime) + ',' + String(kind) + ',' +
                   fields[4] + ',' + fields[5] + ',' + fields[6] + ',' + fields[7] + ']';
         sent++;
       }
@@ -524,7 +525,7 @@ void handleLogs() {
     }
     unlockSD();
   } else {
-    // Fallback for diagnostics when no SD card is available.
+    // Fallback diagnostics if the SD card is unavailable.
     for (uint16_t i = 0; i < logCount; i++) {
       const LogEntry &e = logBook[(logHead + i) % MAX_LOGS];
       if (e.sequence <= after) continue;
@@ -537,7 +538,7 @@ void handleLogs() {
       sent++;
     }
   }
-  result += "],\\"more\\":";
+  result += "],\"more\":";
   result += more ? "true}" : "false}";
   server.sendHeader("Cache-Control", "no-store");
   server.send(200,"application/json",result);
