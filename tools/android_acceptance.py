@@ -18,10 +18,14 @@ def launch():
         xml=adb('shell','cat','/sdcard/smart-prayer-ui.xml').lower()
         if b'username' in xml and b'password' in xml:return
         time.sleep(1)
+    print(xml.decode(errors='replace')[:12000],flush=True)
+    print(adb('logcat','-d','-s','chromium','AndroidRuntime','SmartPrayerStartup').decode(errors='replace')[-5000:],flush=True)
     raise AssertionError('Login controls did not appear')
 
 def main():
     assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
+    adb('shell','input','keyevent','KEYCODE_WAKEUP')
+    adb('shell','wm','dismiss-keyguard')
     release=next(Path('android-client/build/outputs/apk/release').glob('*.apk'))
     adb('install','-r',str(release))
     launch()
