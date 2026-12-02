@@ -238,7 +238,7 @@ static void handleConfigUpload() {
   bool renamed = SD.rename("/config.tmp", "/config.json");
   unlockSD();
   if (!renamed || !loadConfig()) { server.send(500,"text/plain","Configuration was written but could not be activated."); return; }
-  server.send(200,"application/json","{\\"ok\\":true,\\"students\\":" + String(students.size()) + ",\\"schedules\\":" + String(schedules.size()) + ",\\"events\\":" + String(events.size()) + "}");
+  server.send(200,"application/json","{\"ok\":true,\"students\":" + String(students.size()) + ",\"schedules\":" + String(schedules.size()) + ",\"events\":" + String(events.size()) + "}");
 }
 
 static void refreshConfig(){
