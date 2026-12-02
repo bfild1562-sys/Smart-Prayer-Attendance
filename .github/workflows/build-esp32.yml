@@ -49,7 +49,7 @@ jobs:
           if len(password) < 12 or len(admin) < 16:
               print("::warning::Firmware compiles, but no flashable artifact is published until SPA_AP_PASSWORD (12+ chars) and SPA_ADMIN_KEY (16+ chars) are set as GitHub Actions secrets.")
               with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-                  f.write("ready=false\\n")
+                  f.write("ready=false\n")
           else:
               values = {
                   "SPA_AP_SSID": ssid, "SPA_AP_PASSWORD": password, "SPA_ADMIN_KEY": admin,
@@ -57,11 +57,11 @@ jobs:
                   "SPA_DEVICE_ID": "", "SPA_DEVICE_KEY": "", "SPA_ROOT_CA": ""
               }
               with open("esp32-firmware/SmartPrayerESP32/config.h", "w", encoding="utf-8") as f:
-                  f.write("#pragma once\\n")
+                  f.write("#pragma once\n")
                   for key, value in values.items():
-                      f.write(f"#define {key} {json.dumps(value)}\\n")
+                      f.write(f"#define {key} {json.dumps(value)}\n")
               with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-                  f.write("ready=true\\n")
+                  f.write("ready=true\n")
           PY
 
       - name: Compile ESP32 WROOM-32 firmware
