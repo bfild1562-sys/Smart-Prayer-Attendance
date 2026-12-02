@@ -177,11 +177,12 @@ public class MainActivity extends Activity {
                 case "list":return pack(roster(),null);
                 case "centralStatus":return pack(central.status(),null);
                 case "localDeviceStatus":return pack(localDeviceRequest("/status","GET",null,null),null);
-                case "localDeviceSync":
+                case "localDeviceSync": {
                     if(!staff.state().optBoolean("admin",false))throw new IllegalStateException("Administrator access required to sync the ESP32.");
                     String devicePassword=d.getString("password");
                     if(devicePassword.length()<12||devicePassword.length()>128)throw new IllegalArgumentException("Enter the ESP32 Wi-Fi password (12–128 characters).");
                     return pack(localDeviceRequest("/config","POST",devicePassword,localDeviceConfig()),null);
+                }
                 case "centralLogin":central.login(d.getString("server"),d.getString("username"),d.getString("password"));return pack(true,null);
                 case "centralRegister":central.register(d.getString("server"),d.getString("username"),d.getString("password"),d.getString("code"));return pack(true,null);
                 case "centralLogout":central.logout();return pack(true,null);
