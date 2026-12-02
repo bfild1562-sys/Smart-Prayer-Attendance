@@ -1,5 +1,5 @@
 /*
- R503Pro / ESP32 WROOM32 — 300 students, 2 templates/student,
+ R503Pro / ESP32 WROOM32 — 750 students, primary + optional secondary finger,
  6 native AutoEnroll captures/template (12 captures/student).
 
  Uses manufacturer's native AutoEnroll 0x31 and AutoIdentify 0x32.
