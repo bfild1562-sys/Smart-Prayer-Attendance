@@ -517,7 +517,8 @@ void handleLogs() {
         first = false;
         uint32_t utc = (uint32_t)fields[1].toInt();
         uint64_t displayTime = utc ? (uint64_t)utc * 1000ULL : (uint32_t)fields[2].toInt();
-        result += String("[") + String(seq) + ',' + String((unsigned long long)displayTime) + ',' + String(kind) + ',' +
+        char displayTimeText[24]; snprintf(displayTimeText, sizeof(displayTimeText), "%llu", (unsigned long long)displayTime);
+        result += String("[") + String(seq) + ',' + String(displayTimeText) + ',' + String(kind) + ',' +
                   fields[4] + ',' + fields[5] + ',' + fields[6] + ',' + fields[7] + ']';
         sent++;
       }
