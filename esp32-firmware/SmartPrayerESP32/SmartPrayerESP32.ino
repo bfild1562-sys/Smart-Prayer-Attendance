@@ -773,7 +773,7 @@ void doEnroll() {
   enrollSecondary = !server.hasArg("secondary") || server.arg("secondary") != "0";
   const uint16_t primary = firstSlot(student);
   const uint16_t secondary = secondSlot(student);
-  if (sensorCapacity < 1500 || primary >= sensorCapacity || (enrollSecondary && secondary >= sensorCapacity)) {
+  if (sensorCapacity == 0 || primary >= sensorCapacity || (enrollSecondary && secondary >= sensorCapacity)) {
     server.send(400,"text/plain","Sensor capacity unavailable or student slots out of range."); return;
   }
   // R503Pro confirmation 0x22 means EMPTY. 0x0C means a template read/validity
@@ -802,7 +802,7 @@ void doEnroll() {
   searchMs = 0;
   setRing(FINGERPRINT_LED_PURPLE);
   startNativeEnroll(1);
-  server.send(200,"text/plain","AutoEnroll started: 6 + 6 scans.");
+  server.send(200,"text/plain",enrollSecondary ? "AutoEnroll started: two different fingers, 6 captures each." : "AutoEnroll started: primary finger, 6 captures.");
 }
 
 void startIdentifyCommand() {
