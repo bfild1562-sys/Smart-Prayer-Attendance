@@ -45,8 +45,75 @@
 #include <HTTPClient.h>
 #include <time.h>
 #include "config.h"
+#include <Preferences.h>
+#include <esp_system.h>
 #include <Adafruit_Fingerprint.h>
 
+
+static String cfg_ap_ssid = SPA_AP_SSID;
+static String cfg_ap_password = SPA_AP_PASSWORD;
+static String cfg_admin_key = SPA_ADMIN_KEY;
+static String cfg_wifi_ssid = SPA_WIFI_SSID;
+static String cfg_wifi_password = SPA_WIFI_PASSWORD;
+static String cfg_api_url = SPA_API_URL;
+static String cfg_device_id = SPA_DEVICE_ID;
+static String cfg_device_key = SPA_DEVICE_KEY;
+static String cfg_root_ca = SPA_ROOT_CA;
+static String provisioningLine;
+static bool provisioningOverflow=false;
+static bool provisionValid(JsonObjectConst d){
+  const char* keys[]={"ap_ssid","ap_password","admin_key","wifi_ssid","wifi_password","api_url","device_id","device_key","root_ca"};
+  for(auto k:keys)if(!d[k].is<const char*>())return false;
+  String ssid=d["ap_ssid"].as<String>(),pw=d["ap_password"].as<String>(),admin=d["admin_key"].as<String>();
+  String wifi=d["wifi_ssid"].as<String>(),wp=d["wifi_password"].as<String>(),url=d["api_url"].as<String>(),id=d["device_id"].as<String>(),key=d["device_key"].as<String>(),ca=d["root_ca"].as<String>();
+  if(!ssid.length()||ssid.length()>32||pw.length()<12||pw.length()>63||admin.length()<16||admin.length()>128||wifi.length()>32||wp.length()>63)return false;
+  bool cloud=url.length()||id.length()||key.length()||ca.length();
+  if(cloud&&(!wifi.length()||!url.startsWith("https://")||url.endsWith("/")||id.length()<8||id.length()>48||key.length()<16||!ca.startsWith("-----BEGIN CERTIFICATE-----")))return false;
+  return url.length()<=256&&key.length()<=256&&ca.length()<=6000;
+}
+static void loadPrivateConfig(){
+  Preferences p;
+  if(!p.begin("spa-private",true))return;
+  String raw=p.getString("config","");
+  p.end();
+  DynamicJsonDocument d(10000);
+  if(!raw.length()||deserializeJson(d,raw)||!provisionValid(d.as<JsonObjectConst>()))return;
+  cfg_ap_ssid=d["ap_ssid"].as<String>();
+  cfg_ap_password=d["ap_password"].as<String>();
+  cfg_admin_key=d["admin_key"].as<String>();
+  cfg_wifi_ssid=d["wifi_ssid"].as<String>();
+  cfg_wifi_password=d["wifi_password"].as<String>();
+  cfg_api_url=d["api_url"].as<String>();
+  cfg_device_id=d["device_id"].as<String>();
+  cfg_device_key=d["device_key"].as<String>();
+  cfg_root_ca=d["root_ca"].as<String>();
+}
+static void checkProvisioning(){
+  // Only physical USB/UART access; no HTTP endpoint and never echo credentials.
+  while(Serial.available()){
+    char c=(char)Serial.read();
+    if(c=='\r')continue;
+    if(c=='\n'){
+      if(!provisioningOverflow&&provisioningLine.startsWith("PROVISION ")){
+        DynamicJsonDocument d(10000);
+        String raw=provisioningLine.substring(10);
+        if(!deserializeJson(d,raw)&&provisionValid(d.as<JsonObjectConst>())){
+          Preferences p;
+          if(p.begin("spa-private",false)){
+            size_t n=p.putString("config",raw);
+            p.end();
+            if(n==raw.length()){Serial.println("Configuration saved; restarting.");delay(200);ESP.restart();}
+          }
+          Serial.println("Configuration write failed.");
+        }else Serial.println("Invalid configuration. Supply all required fields.");
+      }else if(provisioningOverflow)Serial.println("Configuration line too long.");
+      provisioningLine="";
+      provisioningOverflow=false;
+    }else if(!provisioningOverflow){
+      if(provisioningLine.length()<10000)provisioningLine+=c;else{provisioningLine="";provisioningOverflow=true;}
+    }
+  }
+}
 
 // === ESP32 production hardware: UART2, shared SPI TFT+SD, UTC RTC ===
 #define PIN_TFT_CS 27
@@ -122,7 +189,7 @@ String recordAttendance(uint16_t slot,uint16_t confidence){
   String phase=findWindow(utc,(slot+1)/2);if(phase!="PRESENT"&&phase!="RED_MARK"){unlockSD();return phase;}
   String studentName=matchStudentName((slot+1)/2);
   StaticJsonDocument<300> doc;
-  doc["event_id"]=String(SPA_DEVICE_ID)+"-"+String(utc)+"-"+String(slot)+"-"+String(++nextSeq)+"-"+String(esp_random(),HEX);
+  doc["event_id"]=String(cfg_device_id.c_str())+"-"+String(utc)+"-"+String(slot)+"-"+String(++nextSeq)+"-"+String(esp_random(),HEX);
   doc["slot"]=slot;doc["confidence"]=confidence;
   doc["at_ms"]=(uint64_t)utc*1000ULL;
   String line;serializeJson(doc,line);
@@ -174,11 +241,11 @@ static void syncRtcNTP(){
  time_t n=time(nullptr);if(n>1760000000&&lockSD()){rtc.adjust(DateTime((uint32_t)n));unlockSD();}
 }
 static bool cloudRequest(bool get,String endpoint,String body,String &response){
- if(WiFi.status()!=WL_CONNECTED || !strlen(SPA_API_URL) || !strlen(SPA_DEVICE_KEY) || !strlen(SPA_ROOT_CA))return false;
- WiFiClientSecure client;client.setCACert(SPA_ROOT_CA);
- HTTPClient http;String url=String(SPA_API_URL)+endpoint;
+ if(WiFi.status()!=WL_CONNECTED || !strlen(cfg_api_url.c_str()) || !strlen(cfg_device_key.c_str()) || !strlen(cfg_root_ca.c_str()))return false;
+ WiFiClientSecure client;client.setCACert(cfg_root_ca.c_str());
+ HTTPClient http;String url=String(cfg_api_url.c_str())+endpoint;
  if(!http.begin(client,url))return false;
- http.setTimeout(8000);http.addHeader("Authorization",String("Device ")+SPA_DEVICE_KEY);
+ http.setTimeout(8000);http.addHeader("Authorization",String("Device ")+cfg_device_key.c_str());
  int status;
  if(get)status=http.GET();
  else {http.addHeader("Content-Type","application/json");status=http.POST(body);}
@@ -255,8 +322,7 @@ HardwareSerial fpSerial(2); // UART2: GPIO16 RX, GPIO17 TX
 Adafruit_Fingerprint finger(&fpSerial);
 WebServer server(80);
 
-const char *AP_SSID = SPA_AP_SSID;
-const char *AP_PASS = SPA_AP_PASSWORD;
+// AP credentials are read after USB provisioning at boot.
 const uint16_t MAX_STUDENTS = 300;
 const uint8_t SCANS_PER_TEMPLATE = 6;
 // R503Pro manual lists GREEN as Aura LED color index 0x04.
@@ -1112,11 +1178,11 @@ void processState() {
 }
 
 bool adminAllowed(){
-  if(strlen(SPA_ADMIN_KEY)<16){server.send(503,"text/plain","Configure a strong SPA_ADMIN_KEY first.");return false;}
+  if(strlen(cfg_admin_key.c_str())<16){server.send(503,"text/plain","Configure a strong device admin key first.");return false;}
   const String received=server.header("X-Device-Admin");
-  if(received.length()!=strlen(SPA_ADMIN_KEY)){server.send(403,"text/plain","Staff device key required.");return false;}
+  if(received.length()!=strlen(cfg_admin_key.c_str())){server.send(403,"text/plain","Staff device key required.");return false;}
   uint8_t mismatch=0;
-  for(size_t i=0;i<received.length();i++)mismatch|=(received[i] ^ SPA_ADMIN_KEY[i]);
+  for(size_t i=0;i<received.length();i++)mismatch|=(received[i] ^ cfg_admin_key.c_str()[i]);
   if(mismatch){server.send(403,"text/plain","Incorrect device administration key.");return false;}
   return true;
 }
@@ -1125,6 +1191,8 @@ void setup() {
   buzzerOff();
   Serial.begin(115200);
   delay(300);
+  loadPrivateConfig();
+  Serial.println("USB configuration: send PROVISION followed by one JSON line; see README.");
   fpSerial.begin(57600,SERIAL_8N1,16,17);
   finger.begin(57600);
   sensorOK = finger.verifyPassword();
@@ -1137,9 +1205,9 @@ void setup() {
   }
   initHardware();
   WiFi.mode(WIFI_AP_STA);
-  if(strlen(AP_PASS)<12){Serial.println("ERROR: Set a unique AP password of at least 12 characters");}
-  else WiFi.softAP(AP_SSID,AP_PASS);
-  if (strlen(SPA_WIFI_SSID)) WiFi.begin(SPA_WIFI_SSID,SPA_WIFI_PASSWORD);
+  if(cfg_ap_password.length()<12){Serial.println("ERROR: Set a unique AP password of at least 12 characters");}
+  else WiFi.softAP(cfg_ap_ssid.c_str(),cfg_ap_password.c_str());
+  if (strlen(cfg_wifi_ssid.c_str())) WiFi.begin(cfg_wifi_ssid.c_str(),cfg_wifi_password.c_str());
   const char* headers[]={"X-Device-Admin"};server.collectHeaders(headers,1);
   server.on("/",HTTP_GET,[](){server.send_P(200,"text/html",PAGE);});
   server.on("/status",HTTP_GET,sendStatus);
@@ -1155,10 +1223,11 @@ void setup() {
   server.on("/beep",HTTP_POST,[](){if(adminAllowed())doBeep();});
   server.begin();
   beginUploadWorker();
-  Serial.println("SSID: " + String(AP_SSID));
+  Serial.println("SSID: " + cfg_ap_ssid);
   Serial.println("Open: http://" + WiFi.softAPIP().toString());
 }
 void loop() {
+  if(state==ST_IDLE&&!rapidMode)checkProvisioning();
   server.handleClient();
   if (state == ST_ENROLL_ACTIVE || state == ST_IDENTIFY_ACTIVE || state == ST_CANCELING) processRx();
   processState();
