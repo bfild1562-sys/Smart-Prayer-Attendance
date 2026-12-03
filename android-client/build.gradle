@@ -38,12 +38,13 @@ android {
         minSdk 26
         targetSdk 35
         versionCode = appVersionCode
-        versionName '4.2.1'
+        versionName '4.4.0'
     }
 
     buildTypes {
         // Keep the existing debug APK workflow, but sign every build with
         // the permanent key so Android can install future APKs as updates.
+        release { signingConfig signingConfigs.stable }
         debug {
             signingConfig signingConfigs.stable
         }

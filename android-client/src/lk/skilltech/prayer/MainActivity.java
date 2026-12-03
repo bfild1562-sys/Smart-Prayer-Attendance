@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
     private DriveConnection drive;
     private CentralSync central;
     private String exportFrom="",exportTo="";
+    private JSONObject exportFilters=new JSONObject();
     private boolean choosingDocument;
     private volatile boolean restoreInProgress;
     private char[] pendingRestorePassword;
@@ -48,27 +49,55 @@ public class MainActivity extends Activity {
     private static final int EXPORT=100, IMPORT=101, EXPORT_ATTENDANCE=102, RESTORE_BACKUP=103;
 
     static final class Store extends SQLiteOpenHelper {
-        Store(Context c){super(c,"students.sqlite",null,5);}
-        public void onCreate(SQLiteDatabase db){
-            db.execSQL("CREATE TABLE students(id TEXT PRIMARY KEY, admission TEXT COLLATE NOCASE UNIQUE NOT NULL, name TEXT NOT NULL, group_name TEXT NOT NULL, enrolled TEXT NOT NULL, active INTEGER NOT NULL)");
+        Store(Context c){super(c,"students.sqlite",null,8);}
+        public void onCreate(SQLiteDatabase db){ensureSchema(db);}
+        private boolean hasColumn(SQLiteDatabase db,String table,String column){
+            try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){
+                while(c.moveToNext())if(column.equals(c.getString(c.getColumnIndexOrThrow("name"))))return true;
+            }
+            return false;
+        }
+        private void ensureSchema(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS students(id TEXT PRIMARY KEY, admission TEXT COLLATE NOCASE UNIQUE NOT NULL, name TEXT NOT NULL, group_name TEXT NOT NULL, enrolled TEXT NOT NULL, active INTEGER NOT NULL)");
             StaffAccounts.schema(db);
-            db.execSQL("ALTER TABLE staff ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+            if(!hasColumn(db,"staff","archived"))
+                db.execSQL("ALTER TABLE staff ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
             StaffAccounts.invitationSchema(db);
             AttendanceStore.schema(db);
-            db.execSQL("ALTER TABLE students ADD COLUMN fingerprint_number INTEGER");
+            if(!hasColumn(db,"students","fingerprint_number"))
+                db.execSQL("ALTER TABLE students ADD COLUMN fingerprint_number INTEGER");
             db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_students_fp_num ON students(fingerprint_number) WHERE fingerprint_number IS NOT NULL");
+            // Retain the local-device event journal used by versions 6 and 7.
+            db.execSQL("CREATE TABLE IF NOT EXISTS device_events(event_key TEXT PRIMARY KEY, device_id TEXT NOT NULL, sequence INTEGER NOT NULL, student_number INTEGER NOT NULL, slot INTEGER NOT NULL, confidence INTEGER NOT NULL, timestamp_ms INTEGER NOT NULL, raw_json TEXT NOT NULL, import_status TEXT NOT NULL DEFAULT 'PENDING', imported_at INTEGER NOT NULL)");
         }
         public void onUpgrade(SQLiteDatabase db,int from,int to){
-            if(from<1||from>4||to!=5)throw new IllegalStateException("Unsupported database version");
-            if(from==1)StaffAccounts.schema(db);
-            if(from<=2){StaffAccounts.invitationSchema(db);AttendanceStore.schema(db);}
-            if(from<=3){db.execSQL("ALTER TABLE students ADD COLUMN fingerprint_number INTEGER");db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_students_fp_num ON students(fingerprint_number) WHERE fingerprint_number IS NOT NULL");}
-            db.execSQL("ALTER TABLE staff ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+            if(from<1||from>7||to!=8)throw new IllegalStateException("Unsupported database version "+from+" to "+to);
+            ensureSchema(db);
         }
     }
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        try { initializeApp(); }
+        catch(RuntimeException | LinkageError failure){showStartupFailure("Initialization",failure);}
+    }
+
+    private void showStartupFailure(String stage,Throwable failure){
+        android.util.Log.e("SmartPrayerStartup",stage,failure);
+        // Keep the database untouched. Show a non-sensitive diagnostic rather than exiting.
+        syncHandler.removeCallbacks(foregroundSync);
+        if(web!=null){web.removeJavascriptInterface("Phone");web.destroy();web=null;}
+        LinearLayout panel=new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(32,72,32,32);
+        TextView title=new TextView(this);title.setTextSize(23);title.setText("Smart Prayer Attendance");panel.addView(title);
+        TextView message=new TextView(this);message.setTextSize(16);
+        message.setText("Unable to start ("+stage+": "+failure.getClass().getSimpleName()+"). Your saved records have not been erased. Update Android System WebView and Chrome if needed. Do not clear app data. If retry fails, share this screen with support.");
+        panel.addView(message);
+        Button retry=new Button(this);retry.setText("Retry");retry.setOnClickListener(v->recreate());panel.addView(retry);
+        setContentView(panel);
+    }
+    private void initializeApp(){
         prefs=getSharedPreferences("private",MODE_PRIVATE);
         store=new Store(this);
         staff=new StaffAccounts(store.getWritableDatabase(),prefs);
@@ -120,6 +149,19 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebViewClient(new WebViewClient(){
+            @Override public void onPageFinished(WebView view,String url){
+                if(!HOME.equals(url)||isDestroyed())return;
+                view.evaluateJavascript("(function(){return document.querySelector('[name=username]') && document.querySelector('[name=password]')?'login':document.querySelector('.metric-grid')?'dashboard':'incomplete';})()",
+                    value->android.util.Log.i("SmartPrayerStartup","Rendered screen "+value));
+            }
+            @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail){
+                if(isDestroyed())return true;
+                if(v.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)v.getParent()).removeView(v);
+                if(web==v)web=null;
+                v.destroy();
+                showStartupFailure("WebView renderer",new IllegalStateException(detail.didCrash()?"Renderer crashed":"Renderer stopped"));
+                return true;
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
                 String url=r.getUrl().toString();
@@ -135,9 +177,9 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onStop(){syncHandler.removeCallbacks(foregroundSync);super.onStop();backgroundAt=android.os.SystemClock.elapsedRealtime();}
-    @Override public void onStart(){super.onStart();syncHandler.removeCallbacks(foregroundSync);syncHandler.postDelayed(foregroundSync,15000);if(staff.signedIn() && !staff.remembered() && !choosingDocument && backgroundAt!=0 && android.os.SystemClock.elapsedRealtime()-backgroundAt>60000){staff.logout();web.reload();}}
-    @Override public void onBackPressed(){web.evaluateJavascript("window.back ? window.back() : false",v->{if(!"true".equals(v))super.onBackPressed();});}
-    @Override public void onDestroy(){syncHandler.removeCallbacks(foregroundSync);clearPendingRestorePassword();web.removeJavascriptInterface("Phone");web.destroy();store.close();super.onDestroy();}
+    @Override public void onStart(){super.onStart();syncHandler.removeCallbacks(foregroundSync);syncHandler.postDelayed(foregroundSync,15000);if(staff!=null && web!=null && staff.signedIn() && !staff.remembered() && !choosingDocument && backgroundAt!=0 && android.os.SystemClock.elapsedRealtime()-backgroundAt>60000){staff.logout();web.reload();}}
+    @Override public void onBackPressed(){if(web==null){super.onBackPressed();return;}web.evaluateJavascript("window.back ? window.back() : false",v->{if(!"true".equals(v))super.onBackPressed();});}
+    @Override public void onDestroy(){syncHandler.removeCallbacks(foregroundSync);clearPendingRestorePassword();if(web!=null){web.removeJavascriptInterface("Phone");web.destroy();web=null;}if(store!=null)store.close();super.onDestroy();}
 
     private void requireUnlock(){if(!staff.signedIn())throw new IllegalStateException("Unlock the register first.");}
     static byte[] hash(String pass,byte[] salt) throws Exception{
@@ -172,6 +214,16 @@ public class MainActivity extends Activity {
                     return pack(true,null);
                 }
                 switch(action){
+                case "fingerprintOpen":{
+                    if(!staff.state().optBoolean("admin"))throw new IllegalStateException("Administrator access required.");
+                    int n=d.getInt("number");
+                    if(n<1||n>750)throw new IllegalArgumentException("Invalid fingerprint number");
+                    runOnUiThread(()->{
+                        try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("http://192.168.4.1/?student="+n)));}
+                        catch(android.content.ActivityNotFoundException e){toast("Install a browser to open the device console.");}
+                    });
+                    return pack(true,null);
+                }
                 case "list":return pack(roster(),null);
                 case "centralStatus":return pack(central.status(),null);
                 case "centralLogin":central.login(d.getString("server"),d.getString("username"),d.getString("password"));return pack(true,null);
@@ -219,7 +271,13 @@ public class MainActivity extends Activity {
                 case "inviteRevoke":staff.revokeInvite(d.getString("id"));return pack(true,null);
                 case "staffList":return pack(staff.members(),null);
                 case "staffAccess":staff.setAccess(d.getString("id"),d.optBoolean("active"));return pack(true,null);
-                case "attendanceExport":exportFrom=d.optString("from","");exportTo=d.optString("to","");runOnUiThread(()->pickAttendance());return pack(true,null);
+                case "printReport":
+                    runOnUiThread(()->{
+                        android.print.PrintManager printer=(android.print.PrintManager)getSystemService(PRINT_SERVICE);
+                        if(printer!=null && web!=null)printer.print("Prayer attendance report",web.createPrintDocumentAdapter("Prayer attendance report"),null);
+                    });
+                    return pack(true,null);
+                case "attendanceExport":exportFilters=new JSONObject(d.toString());exportFrom=d.optString("from","");exportTo=d.optString("to","");runOnUiThread(()->pickAttendance());return pack(true,null);
                 case "save":save(d,staff.identity());central.requestSync();return pack(true,null);
                 case "export":case "import":
                     runOnUiThread(()->pick(action.equals("export")));return pack(true,null);
@@ -273,7 +331,7 @@ public class MainActivity extends Activity {
         v.put("enrolled",date);v.put("active",d.getBoolean("active")?1:0);
         String fn=d.optString("fingerprint_number","").trim();
         if(fn.isEmpty())v.putNull("fingerprint_number");
-        else{try{int num=Integer.parseInt(fn);if(num<1||num>300)throw new NumberFormatException();v.put("fingerprint_number",num);}catch(NumberFormatException e){throw new IllegalArgumentException("Fingerprint number must be between 1 and 300.");}}
+        else{try{int num=Integer.parseInt(fn);if(num<1||num>750)throw new NumberFormatException();v.put("fingerprint_number",num);}catch(NumberFormatException e){throw new IllegalArgumentException("Fingerprint number must be between 1 and 750.");}}
         SQLiteDatabase db=store.getWritableDatabase();
         db.beginTransaction();
         try{
@@ -396,19 +454,29 @@ public class MainActivity extends Activity {
         if(drive!=null && drive.handleActivityResult(request,result,data))return;
         if(request==RESTORE_BACKUP){handleBackupRestoreResult(result,data);return;}
         choosingDocument=false;
-        if(!staff.signedIn()||result!=RESULT_OK||data==null||data.getData()==null)return;
+        if(staff==null||!staff.signedIn()||result!=RESULT_OK||data==null||data.getData()==null)return;
         Uri uri=data.getData();
         String actor=staff.identity();
         new Thread(()->{
             String msg;
             try{
                 if(request==EXPORT_ATTENDANCE){
-                    JSONObject dates=new JSONObject().put("from",exportFrom).put("to",exportTo).put("limit",20000);
-                    JSONArray dataRows=attendance.attendance(dates);
+                    JSONObject dates=new JSONObject(exportFilters.toString()).put("limit",500);
+                    int count=0;
+                    SQLiteDatabase database=store.getReadableDatabase();
+                    database.beginTransactionNonExclusive();
                     try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
-                        out.write(AttendanceStore.csv(dataRows).getBytes(StandardCharsets.UTF_8));
-                    }
-                    msg=dataRows.length()+" attendance records exported.";
+                        while(true){
+                            JSONArray dataRows=attendance.attendance(dates.put("offset",count));
+                            String csv=AttendanceStore.csv(dataRows);
+                            if(count>0)csv=csv.substring(csv.indexOf("\n")+1);
+                            out.write(csv.getBytes(StandardCharsets.UTF_8));
+                            count+=dataRows.length();
+                            if(dataRows.length()<500)break;
+                        }
+                        database.setTransactionSuccessful();
+                    }finally{database.endTransaction();}
+                    msg=count+" attendance records exported.";
                 }else if(request==EXPORT){
                     try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
                         out.write(Csv.encode(roster()).getBytes(StandardCharsets.UTF_8));
@@ -423,7 +491,7 @@ public class MainActivity extends Activity {
                     msg=rows.size()+" students imported.";
                 }
             }catch(Exception e){msg=request==IMPORT?"Import failed. Check the CSV header, dates and duplicate admission numbers. No students imported.":"Export failed. Choose another file.";}
-            String notice=msg;runOnUiThread(()->{if(!isDestroyed()){toast(notice);if(staff.signedIn())web.evaluateJavascript("window.refreshRoster && window.refreshRoster()",null);}});
+            String notice=msg;runOnUiThread(()->{if(!isDestroyed()){toast(notice);if(staff!=null&&staff.signedIn()&&web!=null)web.evaluateJavascript("window.refreshRoster && window.refreshRoster()",null);}});
         }).start();
     }
 }

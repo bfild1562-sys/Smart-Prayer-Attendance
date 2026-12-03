@@ -130,7 +130,17 @@ final class AttendanceStore {
         String from=date(d.optString("from",LocalDate.now(ZONE).toString())),to=date(d.optString("to",from));
         if(from.compareTo(to)>0)throw new IllegalArgumentException("Start date must be before end date.");
         int limit=Math.max(1,Math.min(20000,d.optInt("limit",3000)));
-        return query("SELECT a.id,a.student_id,s.name,s.admission,s.group_name,a.session_key,a.session_date,a.status,a.source,st.username AS staff,a.recorded_at,a.note FROM attendance a JOIN students s ON s.id=a.student_id LEFT JOIN staff st ON st.id=a.changed_by WHERE a.session_date>=? AND a.session_date<=? ORDER BY a.session_date DESC,a.recorded_at DESC LIMIT "+limit,new String[]{from,to});
+        String sql=" FROM attendance a JOIN students s ON s.id=a.student_id LEFT JOIN staff st ON st.id=a.changed_by WHERE a.session_date>=? AND a.session_date<=?";
+        java.util.ArrayList<String> args=new java.util.ArrayList<>();
+        args.add(from);args.add(to);
+        String[][] filters={{"session","a.session_key"},{"student","s.id"},{"group","s.group_name"},{"status","a.status"}};
+        for(String[] filter:filters){
+            String value=d.optString(filter[0],"");
+            if(!value.isEmpty()){sql+=" AND "+filter[1]+"=?";args.add(value);}
+        }
+        String[] where=args.toArray(new String[0]);
+        if(d.optBoolean("totals"))return query("SELECT a.session_key,a.status,COUNT(*) AS amount"+sql+" GROUP BY a.session_key,a.status",where);
+        return query("SELECT a.id,a.student_id,s.name,s.admission,s.group_name,a.session_key,a.session_date,a.status,a.source,COALESCE(st.username,a.changed_by) AS staff,a.recorded_at,a.note"+sql+" ORDER BY a.session_date DESC,a.recorded_at DESC,a.id LIMIT "+limit+" OFFSET "+Math.max(0,d.optInt("offset",0)),where);
     }
     JSONArray audit(JSONObject d)throws JSONException{
         String from=date(d.optString("from",LocalDate.now(ZONE).minusMonths(1).toString())),to=date(d.optString("to",LocalDate.now(ZONE).toString()));
@@ -140,7 +150,7 @@ final class AttendanceStore {
         String today=LocalDate.now(ZONE).toString();int active=0;
         try(Cursor c=db.rawQuery("SELECT COUNT(*) FROM students WHERE active=1",null)){if(c.moveToFirst())active=c.getInt(0);}
         JSONArray rows=query("SELECT a.session_key,a.status,COUNT(*) AS amount FROM attendance a JOIN students s ON s.id=a.student_id AND s.active=1 WHERE a.session_date=? GROUP BY a.session_key,a.status",new String[]{today});
-        return new JSONObject().put("day",today).put("clock",LocalTime.now(ZONE).toString()).put("active",active).put("counts",rows).put("devicesConnected",false).put("cloudConnected",false);
+        return new JSONObject().put("day",today).put("clock",LocalTime.now(ZONE).toString()).put("active",active).put("counts",rows).put("trend",query("SELECT session_date,COUNT(*) AS amount FROM attendance WHERE session_date>=? AND session_date<=? AND status IN ('PRESENT','RED_MARK') GROUP BY session_date ORDER BY session_date",new String[]{LocalDate.now(ZONE).withDayOfMonth(1).toString(),today}));
     }
     static String csv(JSONArray rows)throws JSONException {
         StringBuilder s=new StringBuilder("\ufeffdate,session,admission,student,class,status,source,staff,recorded_at,reason\r\n");

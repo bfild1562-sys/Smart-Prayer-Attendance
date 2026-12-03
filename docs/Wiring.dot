@@ -1,0 +1,15 @@
+digraph Wiring {
+ graph [label="Smart Prayer Attendance   |   ESP32-WROOM-32", labelloc=t, rankdir=LR, bgcolor=white, pad=0.35, nodesep=0.45, ranksep=0.7, fontname="DejaVu Sans", fontsize=20];
+ node [shape=box, style="rounded,filled", color="#24616a", fillcolor="#eff7f6", fontname="DejaVu Sans", margin="0.18,0.12"];
+ edge [fontname="DejaVu Sans", fontsize=10, color="#416069", arrowhead=none];
+ board [label="ESP32-WROOM-32\nCommon ground to all modules",fillcolor="#d5e8f8"];
+ fp [label="R503Pro UART\n1 VCC 3.3 V   •   2 GND\n3 TXD   •   4 RXD   •   5 WAKEUP\n6 touch supply 3.3 V"];
+ spi [label="Shared SPI\nSCK 18   •   MOSI 23"];
+ tft [label="ST7735 160 × 128\nCS 27   •   DC 26   •   RESET 33"];
+ sd [label="microSD (FAT32)\nCS 5   •   MISO 19"];
+ rtc [label="DS3231\nSDA 21   •   SCL 22"];
+ buzzer [label="Passive buzzer\nSignal 25 via suitable driver"];
+ board -> fp [label="GPIO16 RX ← TXD\nGPIO17 TX → RXD\nGPIO32 ← WAKEUP"];
+ board -> spi; spi -> tft; spi -> sd;
+ board -> rtc [label="I²C"]; board -> buzzer;
+}

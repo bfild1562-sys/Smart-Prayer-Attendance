@@ -16,8 +16,8 @@ final class StaffAccounts {
     private final SharedPreferences prefs;
     private volatile String current="";
     static void schema(SQLiteDatabase db){
-        db.execSQL("CREATE TABLE staff(id TEXT PRIMARY KEY, username TEXT NOT NULL, normalized TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL, admin INTEGER NOT NULL, approved INTEGER NOT NULL)");
-        db.execSQL("CREATE TABLE staff_activity(id INTEGER PRIMARY KEY, staff_id TEXT NOT NULL REFERENCES staff(id), action TEXT NOT NULL, subject TEXT NOT NULL, at INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS staff(id TEXT PRIMARY KEY, username TEXT NOT NULL, normalized TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL, admin INTEGER NOT NULL, approved INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS staff_activity(id INTEGER PRIMARY KEY, staff_id TEXT NOT NULL REFERENCES staff(id), action TEXT NOT NULL, subject TEXT NOT NULL, at INTEGER NOT NULL)");
     }
     static void invitationSchema(SQLiteDatabase db){
         db.execSQL("CREATE TABLE IF NOT EXISTS staff_invitations(id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, role TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_by TEXT, revoked INTEGER NOT NULL DEFAULT 0)");

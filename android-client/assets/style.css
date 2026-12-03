@@ -3,3 +3,5 @@
 
 /* Smart Prayer v4 mosque identity */
 .brand{display:flex;align-items:center;gap:9px}.brand-icon{width:29px;height:29px;object-fit:cover;border-radius:8px;vertical-align:middle}.login-icon{width:63px;height:63px;object-fit:cover;border-radius:16px;vertical-align:middle;margin-right:10px;box-shadow:0 7px 20px #0002}.topbar{background:linear-gradient(105deg,#092e4b,#07585c)}.card.navy{background:linear-gradient(125deg,#06465f,#0c283e)}.btn{background:#096e83}.nav button.active{background:#ddf3f2;color:#075c62}.auth-bg{background:linear-gradient(165deg,#063249 0,#07585b 38%,#eef7f5 38%)}
+
+@media print{nav,.topbar,.buttons,.form-grid,.footer-note,#msg{display:none!important}.card,.metric{box-shadow:none}.list-item{break-inside:avoid}body{background:white;color:black}}

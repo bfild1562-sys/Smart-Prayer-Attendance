@@ -23,15 +23,9 @@ This prompts securely for the password. Do not share it with staff.
 6. In Android app → **Cloud**, connect to `https://YOUR_DOMAIN` and log in using the central admin account. Create invitation codes for staff. Create an ESP32 device credential on the same page, save it privately.
 7. In Android Cloud, select **Connect institution Google Drive**. Complete Google consent in Chrome. The server stores a protected refresh token; no staff Gmail authorization is required. The server performs encrypted daily backups once connected.
 
-## Backup encryption and restoration
+## Backup and recovery
 
-The server uses `SPA_TOKEN_KEY` both to encrypt the OAuth refresh token at rest and to encrypt exported backup data with Fernet (AES-128-CBC/HMAC, not AES-256-GCM). Keep this key outside the repository. A backup file is NOT readable without this key. To decrypt a downloaded backup to JSON:
-
-```
-python tools/decrypt_central_backup.py SmartPrayer_YYYY-MM-DD_encrypted.spabackup decoded.json
-```
-
-**Caution:** Restoring a full database automatically is not implemented. The decrypted JSON enables recovery with a controlled migration. Always preserve the original server SQLite volume and verify your backups.
+Follow the [institutional Drive guide](docs/Institutional-Drive.md) and [database migration guide](docs/Migration-Recovery.md).
 
 ## API overview
 

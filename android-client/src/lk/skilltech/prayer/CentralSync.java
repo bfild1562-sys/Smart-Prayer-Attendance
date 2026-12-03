@@ -21,6 +21,8 @@ final class CentralSync {
     private final Callback callback;
     private volatile String token="", role="", username="", error="";
     private volatile boolean busy=false;
+    private volatile long lastSync=0;
+    private volatile int conflicts=0;
     private volatile JSONObject lastSummary;
     private volatile JSONArray devices = new JSONArray();
     private volatile JSONObject institutionDrive = new JSONObject();
@@ -32,7 +34,7 @@ final class CentralSync {
     }
     JSONObject status() throws JSONException {
         JSONObject j=new JSONObject().put("server",server).put("connected",!token.isEmpty())
-            .put("username",username).put("role",role).put("busy",busy).put("error",error);
+            .put("username",username).put("role",role).put("busy",busy).put("error",error).put("last_sync",lastSync).put("conflicts",conflicts);
         if(lastSummary!=null)j.put("summary",lastSummary);
         j.put("devices",devices);j.put("institution_drive",institutionDrive);
         return j;
@@ -129,7 +131,7 @@ final class CentralSync {
             emit("invite",info);
         });
     }
-    void logout(){token="";role="";username="";lastSummary=null;error="";emit("status","Central session disconnected from this phone.");}
+    void logout(){token="";role="";username="";lastSummary=null;lastSync=0;devices=new JSONArray();institutionDrive=new JSONObject();error="";emit("status","Central session disconnected from this phone.");}
     void refresh(){
         asynchronous("Cloud overview",()->{requireLogin();lastSummary=request(server,"/api/v1/summary",null,token);pull();refreshAdminMetadata();emit("summary",lastSummary);});
     }
@@ -199,17 +201,20 @@ final class CentralSync {
         }else{
             applySnapshot(request(server,"/api/v1/sync/snapshot",null,token));
         }
+        lastSync=System.currentTimeMillis();
         emit("progress","Shared records refreshed.");
     }
     private void applySnapshot(JSONObject snapshot)throws Exception {
         SQLiteDatabase db=store.getWritableDatabase();
         db.beginTransaction();
         try {
+            db.execSQL("CREATE TABLE IF NOT EXISTS sync_conflicts(collection TEXT NOT NULL,row_id TEXT NOT NULL,incoming TEXT NOT NULL,PRIMARY KEY(collection,row_id))");
             JSONArray students=snapshot.getJSONArray("students");
             for(int i=0;i<students.length();i++){
                 JSONObject data=students.getJSONObject(i);
                 db.insertWithOnConflict("students",null,values(data),SQLiteDatabase.CONFLICT_IGNORE);
-                db.update("students",values(data),"id=?",new String[]{data.getString("id")});
+                int count=db.updateWithOnConflict("students",values(data),"id=?",new String[]{data.getString("id")},SQLiteDatabase.CONFLICT_IGNORE);
+                trackConflict(db,"students",data,count==0);
             }
             JSONArray schedules=snapshot.getJSONArray("schedules");
             for(int i=0;i<schedules.length();i++){
@@ -231,13 +236,27 @@ final class CentralSync {
             for(int i=0;i<rows.length();i++){
                 JSONObject data=rows.getJSONObject(i);
                 ContentValues record=values(data);
+                if(android.database.DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM students WHERE id=?",new String[]{data.getString("student_id")})==0){
+                    trackConflict(db,"attendance",data,true);continue;
+                }
                 db.insertWithOnConflict("attendance",null,record,SQLiteDatabase.CONFLICT_IGNORE);
                 // Recent, trusted server updates (manual corrections) supersede older local copies.
-                db.update("attendance",record,"id=? AND recorded_at < ?",
-                   new String[]{data.getString("id"),String.valueOf(data.getLong("recorded_at"))});
+                // The attendance tuple is unique even when phone and scanner generated different IDs.
+                // Keep newer unsynced manual edits; otherwise reconcile to the server row.
+                int updated=db.updateWithOnConflict("attendance",record,"student_id=? AND session_key=? AND session_date=? AND recorded_at <= ?",
+                   new String[]{data.getString("student_id"),data.getString("session_key"),data.getString("session_date"),String.valueOf(data.getLong("recorded_at"))},SQLiteDatabase.CONFLICT_IGNORE);
+                boolean hasNewer=android.database.DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM attendance WHERE student_id=? AND session_key=? AND session_date=? AND recorded_at>?",new String[]{data.getString("student_id"),data.getString("session_key"),data.getString("session_date"),String.valueOf(data.getLong("recorded_at"))})>0;
+                trackConflict(db,"attendance",data,updated==0&&!hasNewer);
             }
+            conflicts=(int)android.database.DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM sync_conflicts",null);
             db.setTransactionSuccessful();
         } finally {db.endTransaction();}
+    }
+    private void trackConflict(SQLiteDatabase db,String collection,JSONObject data,boolean needsReview)throws JSONException{
+        String id=data.getString("id");
+        if(needsReview){
+            db.execSQL("INSERT OR REPLACE INTO sync_conflicts VALUES(?,?,?)",new Object[]{collection,id,data.toString()});
+        }else db.delete("sync_conflicts","collection=? AND row_id=?",new String[]{collection,id});
     }
     private void requireLogin(){if(token.isEmpty())throw new IllegalStateException("Log in to the central server first.");}
     private void requireAdmin(){requireLogin();if(!"admin".equals(role))throw new IllegalStateException("Central administrator account required.");}
@@ -265,7 +284,7 @@ final class CentralSync {
                 {"students","SELECT id,admission,name,group_name,enrolled,active,fingerprint_number FROM students ORDER BY id"},
                 {"schedules","SELECT prayer,opens,deadline,ends,late_minutes,updated_at FROM prayer_schedule ORDER BY prayer"},
                 {"events","SELECT id,title,event_date,opens,deadline,ends,late_minutes,group_name,active,updated_at FROM special_events ORDER BY id"},
-                {"attendance","SELECT id,student_id,session_key,session_date,status,source,changed_by,recorded_at,note FROM attendance ORDER BY id"}
+                {"attendance","SELECT id,student_id,session_key,session_date,status,source,changed_by,recorded_at,note FROM attendance WHERE source='MANUAL' ORDER BY id"}
             };
             int synced=0;
             for(String[] collection:collections){
@@ -275,7 +294,13 @@ final class CentralSync {
                     JSONArray batch=rows(db,collection[1],offset,150);
                     if(batch.length()==0)break;
                     JSONObject payload=new JSONObject().put(label,batch);
-                    request(server,"/api/v1/sync/batch",payload,token);
+                    try {
+                        request(server,"/api/v1/sync/batch",payload,token);
+                    } catch (Exception conflict) {
+                        // Even when an upload conflicts, do not starve the dashboard of cloud scans.
+                        try {lastSummary=request(server,"/api/v1/summary",null,token);pull();refreshAdminMetadata();emit("summary",lastSummary);}catch(Exception ignored){}
+                        throw conflict;
+                    }
                     synced+=batch.length();
                     emit("progress",new JSONObject().put("message",synced+" local rows checked against central database"));
                 }

@@ -3,6 +3,7 @@
 OAuth is authorized ONCE by the central admin. Staff never handle Google
 passwords. Backups are server-side AES-encrypted before upload to Drive.
 """
+import io, csv, zipfile, threading, urllib.error
 import base64, hashlib, json, os, secrets, sqlite3, time, urllib.parse, urllib.request
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -23,6 +24,7 @@ def schema(db):
     db.executescript('''
     CREATE TABLE IF NOT EXISTS oauth_pending(state_hash TEXT PRIMARY KEY,admin TEXT NOT NULL,expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS drive_auth(only_id INTEGER PRIMARY KEY CHECK(only_id=1),refresh_token BLOB NOT NULL, connected_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS drive_pending(day TEXT PRIMARY KEY,file_id TEXT UNIQUE NOT NULL,encrypted BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS drive_backups(day TEXT PRIMARY KEY,file_id TEXT NOT NULL,file_name TEXT NOT NULL,created_at INTEGER NOT NULL);
     ''')
 
@@ -83,13 +85,13 @@ def backup_payload(db):
     return dict(version=1,generated_utc=datetime.utcnow().isoformat()+'Z',timezone=UTC,
                 tables={key:[dict(r) for r in db.execute(sql)] for key,sql in tables.items()})
 
-def upload_file(access_token,name,data):
+def upload_file(access_token,name,data,file_id):
     # Multipart upload to Drive, app-created files only (drive.file scope).
     boundary='spabackup'+secrets.token_hex(8)
-    body=(('--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+json.dumps({'name':name,'mimeType':'application/octet-stream'})+'\r\n--'+boundary+'\r\nContent-Type: application/octet-stream\r\n\r\n').encode()+data+('\r\n--'+boundary+'--').encode())
+    body=(('--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+json.dumps({'id':file_id,'name':name,'mimeType':'application/octet-stream'})+'\r\n--'+boundary+'\r\nContent-Type: application/octet-stream\r\n\r\n').encode()+data+('\r\n--'+boundary+'--').encode())
     if len(data)>5*1024*1024:
-        url='https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name'
-        metadata=json.dumps({'name':name,'mimeType':'application/octet-stream'}).encode()
+        url='https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,md5Checksum'
+        metadata=json.dumps({'id':file_id,'name':name,'mimeType':'application/octet-stream'}).encode()
         init=urllib.request.Request(url,metadata,headers={'Authorization':'Bearer '+access_token,
             'Content-Type':'application/json; charset=utf-8','X-Upload-Content-Type':'application/octet-stream',
             'X-Upload-Content-Length':str(len(data))},method='POST')
@@ -100,19 +102,68 @@ def upload_file(access_token,name,data):
         put=urllib.request.Request(location,data,headers={'Content-Type':'application/octet-stream',
             'Content-Length':str(len(data))},method='PUT')
         with urllib.request.urlopen(put,timeout=180) as response:return json.load(response)
-    url='https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name'
+    url='https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,md5Checksum'
     request=urllib.request.Request(url,body,headers={'Authorization':'Bearer '+access_token,'Content-Type':'multipart/related; boundary='+boundary},method='POST')
     with urllib.request.urlopen(request,timeout=90) as response:return json.load(response)
 
+def encrypted_snapshot(db):
+    # The SQLite backup API includes committed WAL pages from one snapshot.
+    snapshot=sqlite3.connect(':memory:')
+    try:
+        db.backup(snapshot)
+        if snapshot.execute('PRAGMA integrity_check').fetchone()[0]!='ok':
+            raise ValueError('Source snapshot failed integrity check')
+        snapshot.execute('DELETE FROM drive_pending')
+        snapshot.commit()
+        snapshot.execute('VACUUM')
+        contents=io.BytesIO()
+        with zipfile.ZipFile(contents,'w',zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr('attendance.sqlite',snapshot.serialize())
+            for table in ('attendance','students','prayer_schedule'):
+                rows=snapshot.execute('SELECT * FROM '+table)
+                output=io.StringIO()
+                writer=csv.writer(output)
+                writer.writerow([column[0] for column in rows.description])
+                for row in rows:
+                    # Keep untrusted text inert when staff open exports in a spreadsheet.
+                    writer.writerow(["'"+v if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v for v in row])
+                archive.writestr(table+'.csv',output.getvalue())
+        return crypt().encrypt(contents.getvalue())
+    finally:
+        snapshot.close()
+
+_backup_lock=threading.Lock()
+
 def backup(db):
-    day=datetime.now(ZoneInfo(UTC)).strftime('%Y-%m-%d')
-    if db.execute('SELECT 1 FROM drive_backups WHERE day=?',(day,)).fetchone():
-        return {'already_backed_up':True,'day':day}
-    db.execute('BEGIN')
-    try: contents=json.dumps(backup_payload(db),separators=(',',':'),ensure_ascii=False).encode()
-    finally: db.execute('COMMIT')
-    encrypted=crypt().encrypt(contents)
-    filename='SmartPrayer_'+day+'_encrypted.spabackup'
-    file=upload_file(token(db),filename,encrypted)
-    with db:db.execute('INSERT INTO drive_backups(day,file_id,file_name,created_at) VALUES(?,?,?,?)',(day,file['id'],filename,int(time.time())))
-    return {'uploaded':True,'file_id':file['id'],'filename':filename,'records_bytes':len(contents)}
+    with _backup_lock:
+        day=datetime.now(ZoneInfo(UTC)).strftime('%Y-%m-%d')
+        if db.execute('SELECT 1 FROM drive_backups WHERE day=?',(day,)).fetchone():
+            return {'already_backed_up':True,'day':day}
+        access=token(db)
+        pending=db.execute('SELECT * FROM drive_pending ORDER BY day LIMIT 1').fetchone()
+        if pending is None:
+            # Reserve the Drive ID and exact ciphertext before the first upload.
+            proposed=drive_get(access,'files/generateIds?count=1&space=drive')['ids'][0]
+            encrypted=encrypted_snapshot(db)
+            db.execute('INSERT OR IGNORE INTO drive_pending VALUES(?,?,?)',(day,proposed,encrypted))
+            pending=db.execute('SELECT * FROM drive_pending WHERE day=?',(day,)).fetchone()
+        day,file_id,encrypted=pending['day'],pending['file_id'],pending['encrypted']
+        filename='SmartPrayer_'+day+'_database.spabackup'
+        try:
+            file=upload_file(access,filename,encrypted,file_id)
+        except urllib.error.HTTPError as exc:
+            if exc.code!=409:raise
+            file=drive_get(access,'files/'+urllib.parse.quote(file_id,safe='')+'?fields=id,name,md5Checksum')
+        if file.get('id')!=file_id or file.get('md5Checksum')!=hashlib.md5(encrypted).hexdigest():
+            raise ValueError('Drive returned a different ID or file checksum')
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('INSERT OR IGNORE INTO drive_backups(day,file_id,file_name,created_at) VALUES(?,?,?,?)',
+                       (day,file_id,filename,int(time.time())))
+            db.execute('DELETE FROM drive_pending WHERE day=? AND file_id=?',(day,file_id))
+        return {'uploaded':True,'file_id':file_id,'filename':filename,'encrypted_bytes':len(encrypted)}
+
+def drive_get(access,path):
+    request=urllib.request.Request('https://www.googleapis.com/drive/v3/'+path,
+                                    headers={'Authorization':'Bearer '+access})
+    with urllib.request.urlopen(request,timeout=60) as response:return json.load(response)
