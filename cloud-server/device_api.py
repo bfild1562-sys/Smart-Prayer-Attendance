@@ -28,6 +28,12 @@ def create_schema(db):
     CREATE INDEX IF NOT EXISTS idx_scans_time ON device_scans(at_ms);
     ''')
 
+    existing={row[1] for row in db.execute('PRAGMA table_info(device_scans)')}
+    if 'mapping_version' not in existing:
+        db.execute('ALTER TABLE device_scans ADD COLUMN mapping_version INTEGER')
+    if 'local_status' not in existing:
+        db.execute('ALTER TABLE device_scans ADD COLUMN local_status TEXT')
+
 def _sha(s): return hashlib.sha256(s.encode('utf8')).hexdigest()
 
 def create_device(db, name):
@@ -123,6 +129,7 @@ def accept_scans(db,device,events):
                 status=note or 'NO_OPEN_SESSION'
             db.execute('INSERT INTO device_scans(event_id,device_id,sensor_slot,confidence,at_ms,student_id,status,session_key,session_date,received_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
                        (ident,device['id'],slot,score,stamp,student['id'] if student else None,status,session,day,int(time.time()*1000)))
+            db.execute('UPDATE device_scans SET mapping_version=?,local_status=? WHERE event_id=?',(version,x.get('status') if x.get('status') in ('PRESENT','RED_MARK') else None,ident))
             replies.append({'event_id':ident,'status':status,'student_id':student['id'] if student else None,
                             'student_name':student['name'] if student else None,'session_key':session,'duplicate':False})
     return {'events':replies}

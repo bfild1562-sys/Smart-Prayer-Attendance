@@ -149,6 +149,11 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebViewClient(new WebViewClient(){
+            @Override public void onPageFinished(WebView view,String url){
+                if(!HOME.equals(url)||isDestroyed())return;
+                view.evaluateJavascript("(function(){return document.querySelector('[name=username]') && document.querySelector('[name=password]')?'login':document.querySelector('.metric-grid')?'dashboard':'incomplete';})()",
+                    value->android.util.Log.i("SmartPrayerStartup","Rendered screen "+value));
+            }
             @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail){
                 if(isDestroyed())return true;
                 if(v.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)v.getParent()).removeView(v);

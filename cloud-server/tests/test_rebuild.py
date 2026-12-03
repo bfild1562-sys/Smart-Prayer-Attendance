@@ -72,7 +72,34 @@ class ReleaseChecks(unittest.TestCase):
             self.assertEqual(copy.execute('SELECT COUNT(*) FROM students').fetchone()[0],750)
             self.assertEqual(copy.execute('SELECT student_id FROM attendance').fetchone()[0],'s750')
         with self.assertRaises(FileExistsError):restore(archive,output,key)
+    def test_reader_receipt_replay_and_heartbeat(self):
+        d=self.device
+        event=dict(slot=1499,mapping_version=2,event_id='test-slot-123',student_id='s750',present=True)
+        device_api.accept_reader_updates(self.db,d,[event])
+        self.assertIn('s750',server.summary(self.db)['verified_students'])
+        device_api.accept_reader_updates(self.db,d,[dict(event,event_id='delete-001',present=False),event])
+        self.assertNotIn('s750',server.summary(self.db)['verified_students'])
+        device_api.heartbeat(self.db,d,dict(sd=True,rtc=False,sensor=True,pending_bytes=100))
+        self.assertEqual(tuple(self.db.execute('SELECT sd,rtc,sensor,pending_bytes FROM reader_health').fetchone()),(1,0,1,100))
+
+    def test_lost_upload_reply_uses_same_drive_file(self):
+        import hashlib
+        import urllib.error
+        remote={}
+        def upload(access,name,data,file_id):
+            if file_id in remote:
+                raise urllib.error.HTTPError('https://www.googleapis.com',409,'exists',{},None)
+            remote[file_id]=hashlib.md5(data).hexdigest()
+            raise TimeoutError('simulated lost reply')
+        def lookup(access,path):
+            return {'ids':['one']} if 'generateIds' in path else {'id':'one','md5Checksum':remote['one']}
+        with patch.dict(os.environ,SPA_TOKEN_KEY=Fernet.generate_key().decode()),patch.object(google_drive,'token',return_value='test'),patch.object(google_drive,'drive_get',side_effect=lookup),patch.object(google_drive,'upload_file',side_effect=upload):
+            with self.assertRaises(TimeoutError):google_drive.backup(self.db)
+            self.assertEqual(google_drive.backup(self.db)['file_id'],'one')
+            self.assertTrue(google_drive.backup(self.db)['already_backed_up'])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM drive_pending').fetchone()[0],0)
+
     def test_drive_checksum_gate(self):
-        with patch.dict(os.environ,SPA_TOKEN_KEY=Fernet.generate_key().decode()),patch.object(google_drive,'token',return_value='test'),patch.object(google_drive,'upload_file',return_value={'id':'x','md5Checksum':'different'}):
+        with patch.dict(os.environ,SPA_TOKEN_KEY=Fernet.generate_key().decode()),patch.object(google_drive,'token',return_value='test'),patch.object(google_drive,'drive_get',return_value={'ids':['x']}),patch.object(google_drive,'upload_file',return_value={'id':'x','md5Checksum':'different'}):
             with self.assertRaises(ValueError):google_drive.backup(self.db)
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM drive_backups').fetchone()[0],0)

@@ -12,14 +12,14 @@ def adb(*args,**options):
     return subprocess.run(['adb',*args],check=True,stdout=subprocess.PIPE,**options).stdout
 
 def launch():
+    adb('logcat','-c')
+    adb('shell','am','force-stop',PACKAGE)
     adb('shell','am','start','-W','-n',ACTIVITY)
-    for _ in range(12):
-        adb('shell','uiautomator','dump','/sdcard/smart-prayer-ui.xml')
-        xml=adb('shell','cat','/sdcard/smart-prayer-ui.xml').lower()
-        if b'username' in xml and b'password' in xml:return
+    for _ in range(40):
+        logs=adb('logcat','-d','-s','SmartPrayerStartup','chromium','AndroidRuntime')
+        if b'Rendered screen "login"' in logs:return
         time.sleep(1)
-    print(xml.decode(errors='replace')[:12000],flush=True)
-    print(adb('logcat','-d','-s','chromium','AndroidRuntime','SmartPrayerStartup').decode(errors='replace')[-5000:],flush=True)
+    print(logs.decode(errors='replace')[-8000:],flush=True)
     raise AssertionError('Login controls did not appear')
 
 def main():
@@ -37,6 +37,20 @@ def main():
     print('Signed release fresh startup, rotation and reopen passed',flush=True)
     # Run-as is enabled only for the companion debug build of the same sources.
     debug=next(Path('android-client/build/outputs/apk/debug').glob('*.apk'))
+    previous=Path('build/previous-apk')
+    if previous.is_dir():
+        adb('uninstall',PACKAGE)
+        adb('install',str(next(previous.glob('*.apk'))))
+        adb('shell','am','start','-W','-n',ACTIVITY)
+        for _ in range(20):
+            result=subprocess.run(['adb','shell','run-as',PACKAGE,'test','-s','databases/students.sqlite'])
+            if result.returncode==0:break
+            time.sleep(1)
+        else:raise AssertionError('Previous APK did not create its database')
+        adb('shell','am','force-stop',PACKAGE)
+        adb('install','-r',str(release))
+        launch()
+        print('Upgraded previous signed APK to release and rendered login',flush=True)
     adb('install','-r',str(debug))
     with tempfile.TemporaryDirectory() as tmp:
         for version in range(1,9):
